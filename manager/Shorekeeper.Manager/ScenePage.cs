@@ -37,7 +37,7 @@ public sealed class ScenePage : UserControl
         {
             var dialog = new OpenFileDialog { Filter = "场景备份|*.zip" }; if (dialog.ShowDialog() != true) return;
             if (MessageBox.Show("将先备份，恢复场景配置并调用官方部署与同步合并；不会覆盖活动 .userdb。", "恢复场景", MessageBoxButton.OKCancel) != MessageBoxResult.OK) return;
-            await context.Run(this, async () => { await RimeSnapshots.RestoreProfileAsync(context.Root, dialog.FileName, context.InstalledRunner()); context.Report("已应用场景配置，并交由 Rime 合并快照。"); });
+            await context.Run(this, async () => { await RimeSnapshots.RestoreProfileAsync(context.Root, dialog.FileName, context.InstalledRunner(), context.MarkSaved, context.MarkDeployed); context.Report("已应用场景配置，并交由 Rime 合并快照。"); });
         }));
         body.Children.Add(Elements.Text("编辑场景的全／双拼、模糊音和快捷短语：在顶部选择 wanxiang_场景，再打开“万象输入”。", 13, true));
         Content = Elements.Scroll(Elements.Card(body));

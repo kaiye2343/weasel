@@ -10,6 +10,7 @@ namespace Shorekeeper.Manager;
 public sealed class ManagerContext
 {
     public SkinStore Skins { get; }
+    public WorkspaceStatusTracker StatusTracker { get; } = new();
     public string Root { get; set; }
     public string? Schema { get; set; }
     public bool PreviewMode { get; }
@@ -18,6 +19,7 @@ public sealed class ManagerContext
     public event Action? Changed;
     public event Action? ConfigurationSaved;
     public event Action<bool>? DisplaySaved;
+    public event Action? StateChanged;
     public ManagerContext()
     {
         var args = Environment.GetCommandLineArgs();
@@ -25,9 +27,10 @@ public sealed class ManagerContext
         Skins = new(Arg("--data-root")); Root = Arg("--rime-root") ?? InstalledUserDirectory(); PreviewMode = args.Contains("--preview-mode");
     }
     public void Report(string text) => Status?.Invoke(text);
-    public void MarkChanged() => Changed?.Invoke();
-    public void MarkSaved() => ConfigurationSaved?.Invoke();
-    public void MarkDisplaySaved(bool applied) => DisplaySaved?.Invoke(applied);
+    public void MarkChanged() { Changed?.Invoke(); StateChanged?.Invoke(); }
+    public void MarkSaved() { StatusTracker.MarkInputSaved(Root); ConfigurationSaved?.Invoke(); StateChanged?.Invoke(); }
+    public void MarkDeployed() { StatusTracker.MarkInputDeployed(Root); StateChanged?.Invoke(); }
+    public void MarkDisplaySaved(bool applied) { StatusTracker.MarkDisplaySaved(applied); DisplaySaved?.Invoke(applied); StateChanged?.Invoke(); }
     public static string InstalledUserDirectory()
     {
         using var key = Registry.CurrentUser.OpenSubKey(@"Software\Rime\Weasel");
@@ -67,6 +70,8 @@ public sealed class ManagerContext
 public interface ISettingsPage
 {
     bool IsDirty { get; }
+    bool HasUnsavedInputEdits => IsDirty;
+    bool HasUnsavedDisplayEdits => false;
     ConfigurationPlan? Preview();
     void Saved();
 }

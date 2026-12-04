@@ -51,5 +51,60 @@ static class SettingsTests
         check(service.Models().Contains("test-lts"), "model import and scan");
         reject(() => service.ImportModel(modelFile), "model import never overwrites existing file");
         check(SettingsModules.All.Select(m => m.Id).Distinct().Count() == 11 && SettingsModules.All.Any(m => m.Id == "subscriptions"), "module registry includes dictionary subscriptions independently of skin variants");
+
+        string rootA = Path.Combine(temp, "workspace-status-a"), rootB = Path.Combine(temp, "workspace-status-b");
+        var status = new WorkspaceStatusTracker();
+        check(status.GetInputState(rootA) == InputDeployState.Unchanged && status.FormatSaveState(rootA, false, false) == "已载入 · 未修改", "workspace status starts loaded and unmodified");
+        reject(() => status.GetInputState("   "), "workspace status rejects blank root");
+        status.MarkInputSaved(rootA);
+        check(status.GetInputState(rootA) == InputDeployState.PendingDeploy && status.FormatSaveState(rootA, false, false) == "已保存待部署", "saved input awaits deploy");
+        status.MarkDisplaySaved(true);
+        check(status.GetInputState(rootA) == InputDeployState.PendingDeploy && status.FormatSaveState(rootA, false, false) == "已保存待部署 · 外观已应用", "applied display never clears pending input deploy");
+        status.MarkDisplaySaved(false);
+        check(status.GetInputState(rootA) == InputDeployState.PendingDeploy && status.FormatSaveState(rootA, false, false) == "已保存待部署 · 外观待刷新", "pending display refresh never clears pending input deploy");
+        check(status.FormatSaveState(rootA, false, false).Contains("已保存待部署"), "pending deploy status remains visible alongside display state");
+        check(status.FormatSaveState(rootA, true, false) == "尚未保存（另有已保存配置待部署）" && status.FormatSaveState(rootA, false, true) == "尚未保存（另有已保存配置待部署）", "unsaved edits still advertise the saved configuration awaiting deploy");
+
+        var discard = new WorkspaceStatusTracker();
+        discard.MarkInputSaved(rootA);
+        check(discard.FormatSaveState(rootA, true, false) == "尚未保存（另有已保存配置待部署）" && discard.FormatSaveState(rootA, false, true) == "尚未保存（另有已保存配置待部署）", "unsaved input and display edits report pending deploy");
+        check(discard.FormatSaveState(rootA, false, false) == "已保存待部署", "discarding unsaved edits restores saved state instead of unmodified");
+
+        var switching = new WorkspaceStatusTracker();
+        switching.MarkInputSaved(rootA);
+        check(switching.GetInputState(rootA) == InputDeployState.PendingDeploy && switching.GetInputState(rootB) == InputDeployState.Unchanged && switching.FormatSaveState(rootB, false, false) == "已载入 · 未修改", "root states stay independent when switching workspaces");
+        string rootAWithTrailingSlash = rootA + Path.DirectorySeparatorChar;
+        check(switching.GetInputState(rootAWithTrailingSlash) == InputDeployState.PendingDeploy, "normalized trailing separator resolves the same root");
+        check(switching.GetInputState(rootA.ToUpperInvariant()) == InputDeployState.PendingDeploy, "normalized casing resolves the same root");
+        check(switching.FormatSaveState(rootAWithTrailingSlash, false, false) == "已保存待部署", "returning to a root preserves its pending deploy state");
+
+        var deploy = new WorkspaceStatusTracker();
+        deploy.MarkInputSaved(rootA); deploy.MarkInputDeployed(rootA);
+        check(deploy.GetInputState(rootA) == InputDeployState.Deployed && deploy.FormatSaveState(rootA, false, false) == "已应用", "deployed input reports applied");
+        deploy.MarkDisplaySaved(false);
+        check(deploy.FormatSaveState(rootA, false, false) == "已部署 · 外观待刷新", "deployed input reports pending display refresh");
+        deploy.MarkDisplaySaved(true);
+        deploy.MarkInputSaved(rootA);
+        check(deploy.GetInputState(rootA) == InputDeployState.PendingDeploy && deploy.FormatSaveState(rootA, false, false) == "已保存待部署 · 外观已应用", "saving again after deploy returns to pending deploy");
+
+        string restoreRoot = Path.Combine(temp, "restore-status"); Directory.CreateDirectory(restoreRoot);
+        File.WriteAllText(Path.Combine(restoreRoot, "installation.yaml"), "installation_id: test_device\n");
+        string archivePath = Path.Combine(temp, "scene-restore.zip");
+        using (var zip = System.IO.Compression.ZipFile.Open(archivePath, System.IO.Compression.ZipArchiveMode.Create))
+        {
+            var entry = zip.CreateEntry("config/wanxiang_work.custom.yaml");
+            using var writer = new StreamWriter(entry.Open());
+            writer.Write("patch:\n  switches: []\n");
+        }
+        var restoreTracker = new WorkspaceStatusTracker();
+        reject(() => RimeSnapshots.RestoreProfileAsync(restoreRoot, archivePath, new FakeRunner(op => { if (op == "deploy") throw new RimeOperationException("deploy", 1); }), () => restoreTracker.MarkInputSaved(restoreRoot), () => restoreTracker.MarkInputDeployed(restoreRoot)).GetAwaiter().GetResult(), "restore propagates deploy failure");
+        check(restoreTracker.GetInputState(restoreRoot) == InputDeployState.PendingDeploy, "failed deploy during scene restore keeps pending deploy state");
+        RimeSnapshots.RestoreProfileAsync(restoreRoot, archivePath, new FakeRunner(_ => { }), () => restoreTracker.MarkInputSaved(restoreRoot), () => restoreTracker.MarkInputDeployed(restoreRoot)).GetAwaiter().GetResult();
+        check(restoreTracker.GetInputState(restoreRoot) == InputDeployState.Deployed, "successful deploy during scene restore marks input deployed");
+    }
+
+    private sealed class FakeRunner(Action<string> handler) : IRimeRunner
+    {
+        public Task RunAsync(string operation, CancellationToken cancellation = default) { handler(operation); return Task.CompletedTask; }
     }
 }

@@ -77,10 +77,12 @@ public sealed class SettingsPage : UserControl, ISettingsPage
         }
         Content = Elements.Scroll(panel);
     }
-    public bool IsDirty => editors.Any(e => e.Get() != e.Value.Value) || displayPanel?.IsDirty == true;
+    public bool HasUnsavedInputEdits => editors.Any(e => e.Get() != e.Value.Value);
+    public bool HasUnsavedDisplayEdits => displayPanel?.IsDirty == true;
+    public bool IsDirty => HasUnsavedInputEdits || HasUnsavedDisplayEdits;
     public ConfigurationPlan? Preview()
     {
-        if (displayPanel?.IsDirty == true) throw new InvalidOperationException("请先使用“保存并刷新候选显示”，显示偏好不参与 Rime 部署。");
+        if (HasUnsavedDisplayEdits) throw new InvalidOperationException("请先使用“保存并刷新候选显示”，显示偏好不参与 Rime 部署。");
         return settings.Preview(scope, editors.Where(e => e.Get() != e.Value.Value).Select(e => (e.Value.Definition, e.Get())));
     }
     public void Saved() { }

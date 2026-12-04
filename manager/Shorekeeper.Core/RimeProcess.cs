@@ -68,7 +68,7 @@ public static class RimeSnapshots
                 zip.CreateEntryFromFile(file, "sync/" + Path.GetRelativePath(Path.Combine(root, "sync"), file).Replace('\\', '/'));
         }
     }
-    public static async Task RestoreProfileAsync(string root, string archive, IRimeRunner runner)
+    public static async Task RestoreProfileAsync(string root, string archive, IRimeRunner runner, Action? onConfigWritten = null, Action? onDeployed = null)
     {
         if (new FileInfo(archive).Length > SkinStore.MaxArchiveBytes) throw new InvalidDataException("备份压缩包过大。");
         BackupAll(root); var config = new RimeProfiles(root);
@@ -86,7 +86,10 @@ public static class RimeSnapshots
             using var reader = new StreamReader(entry.Open()); staged.Add((target, await reader.ReadToEndAsync()));
         }
         config.WriteBatchBackedUp(staged.ToDictionary(f => f.Target, f => f.Text, StringComparer.OrdinalIgnoreCase));
-        await runner.RunAsync("deploy"); await runner.RunAsync("sync");
+        onConfigWritten?.Invoke();
+        await runner.RunAsync("deploy");
+        onDeployed?.Invoke();
+        await runner.RunAsync("sync");
     }
     static bool RegexName(string name) => System.Text.RegularExpressions.Regex.IsMatch(name, "^((wanxiang|shortcuts)_[a-z0-9_]+\\.(schema|custom)\\.yaml|[a-z0-9_]+\\.dict\\.yaml|shortcuts_[a-z0-9_]+\\.txt)$");
     public static string CollectDiagnostics(string root, string storage, bool runtimeCaptured = false)

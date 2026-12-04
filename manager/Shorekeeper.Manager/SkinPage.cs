@@ -28,7 +28,9 @@ public sealed class SkinPage : UserControl
         left.Children.Add(Elements.Button("导入皮肤包", Import)); left.Children.Add(Elements.Button("恢复原生默认外观", async () => await context.Run(this, async () =>
         {
             var previous = context.Skins.Selection(); context.Skins.Reset();
-            try { await context.RefreshSkin(); } catch { SkinJson.WriteAtomic(context.Skins.StatePath, previous); throw; }
+            bool applied;
+            try { applied = await context.RefreshSkin(); } catch { SkinJson.WriteAtomic(context.Skins.StatePath, previous); throw; }
+            context.MarkDisplaySaved(applied);
         })));
         grid.Children.Add(Elements.Card(left));
         var right = new StackPanel(); right.Children.Add(title); right.Children.Add(info); right.Children.Add(cover); right.Children.Add(Elements.Text("皮肤变体", 16)); right.Children.Add(variants);
@@ -95,6 +97,7 @@ public sealed class SkinPage : UserControl
         bool active = state.SkinId == prepared.Manifest.Id && state.SkinVersion == prepared.Manifest.Version;
         bool applied = false;
         var skin = await context.Skins.CommitImportAsync(prepared, replaceConfirmed, async () => { applied = await context.RefreshSkin(); });
+        if (active) context.MarkDisplaySaved(applied);
         Refresh(); library.SelectedItem = entries.First(e => e.Skin.Directory == skin.Directory);
         context.Report(active ? (applied ? "皮肤版本已更新并刷新；原包备份：" : "皮肤版本已保存，待服务启动时加载；原包备份：") + prepared.BackupDirectory : "皮肤已导入，尚未启用；可以先打开原生预览。");
     });
@@ -105,7 +108,9 @@ public sealed class SkinPage : UserControl
         bool active = state.SkinId == skin.Manifest.Id && state.SkinVersion == skin.Manifest.Version;
         string text = $"移除 {skin.Manifest.Name} · {skin.Manifest.Version}？\n\n只移除此版本，其他版本保留。" + (active ? "当前正在使用，移除后恢复原生默认外观。" : "当前外观不会改变。") + "\n旧包及选择状态保存在皮肤目录的 history 中，可重新打包导入恢复。";
         if (MessageBox.Show(Window.GetWindow(this), text, "确认移除皮肤版本", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes) return;
-        string backup = await context.Skins.RemoveAsync(skin, async () => { await context.RefreshSkin(); });
+        bool applied = false;
+        string backup = await context.Skins.RemoveAsync(skin, async () => { applied = await context.RefreshSkin(); });
+        if (active) context.MarkDisplaySaved(applied);
         Refresh(); context.Report("已移除此版本；可恢复副本：" + backup);
     });
     async void ExportDisplay() => await context.Run(this, () =>
@@ -123,7 +128,9 @@ public sealed class SkinPage : UserControl
         // Preserve legacy overrides only when reselecting their exact package and variant.
         var legacy = previous.SkinId == Current.Skin.Manifest.Id && previous.SkinVersion == Current.Skin.Manifest.Version && previous.VariantId == Variant.Id ? previous.StyleOverride : null;
         context.Skins.Select(Current.Skin, Variant.Id, legacy);
-        try { await context.RefreshSkin(); } catch { SkinJson.WriteAtomic(context.Skins.StatePath, previous); throw; }
+        bool applied;
+        try { applied = await context.RefreshSkin(); } catch { SkinJson.WriteAtomic(context.Skins.StatePath, previous); throw; }
+        context.MarkDisplaySaved(applied);
     });
     async void Preview() => await context.Run(this, () => NativePreviewLauncher.OpenAsync(context, Current?.Skin, Variant));
     async void Export()

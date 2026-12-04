@@ -29,8 +29,7 @@ public partial class MainWindow : Window
         };
         foreach (var module in SettingsModules.All) pages.Register(module, factories[module.Id]);
         context.Status += text => StatusText.Text = text;
-        context.Changed += () => UpdateState(); context.ConfigurationSaved += () => SaveState.Text = "已保存待部署";
-        context.DisplaySaved += applied => SaveState.Text = applied ? "已应用" : "外观已保存待刷新";
+        context.StateChanged += RefreshSaveState;
         RimeDirectory.Text = context.Root; Navigation.ItemsSource = pages.Modules;
         Loaded += async (_, _) =>
         {
@@ -62,10 +61,12 @@ public partial class MainWindow : Window
         Closing += (_, e) => { if (!CanDiscard()) e.Cancel = true; };
     }
     bool CanDiscard() => activePage is not ISettingsPage page || !page.IsDirty || MessageBox.Show("有尚未保存的修改。放弃修改并继续？", "尚未保存", MessageBoxButton.OKCancel) == MessageBoxResult.OK;
-    void UpdateState()
+    void RefreshSaveState()
     {
-        if (activePage is ISettingsPage page && page.IsDirty) SaveState.Text = "尚未保存";
-        else if (SaveState.Text == "尚未保存") SaveState.Text = "已载入 · 未修改";
+        if (string.IsNullOrWhiteSpace(context.Root)) return;
+        bool inputDirty = activePage is ISettingsPage inputPage && inputPage.HasUnsavedInputEdits;
+        bool displayDirty = activePage is ISettingsPage displayPage && displayPage.HasUnsavedDisplayEdits;
+        SaveState.Text = context.StatusTracker.FormatSaveState(context.Root, inputDirty, displayDirty);
     }
     void Reload()
     {
@@ -73,7 +74,6 @@ public partial class MainWindow : Window
         try
         {
             string root = Path.GetFullPath(RimeDirectory.Text);
-            if (!root.Equals(context.Root, StringComparison.OrdinalIgnoreCase)) SaveState.Text = "已载入 · 未修改";
             context.Root = root;
             var schemas = new RimeSettings(context.Root).Schemas(); var scopes = schemas.Select(s => new Scope(s.Id, s.Name + " · " + s.Id)).Prepend(new Scope(null, "全局默认")).ToList();
             ScopeSelector.ItemsSource = scopes; ScopeSelector.SelectedItem = scopes.FirstOrDefault(s => s.Id == context.Schema) ?? scopes[0]; context.Schema = ((Scope)ScopeSelector.SelectedItem).Id;
@@ -104,7 +104,7 @@ public partial class MainWindow : Window
         try { activePage = pages.Create(module.Id); PageHost.Content = activePage; }
         catch (Exception e) { StatusText.Text = "页面未载入：" + e.Message; PageHost.Content = Elements.Card(Elements.Text("无法读取设置，请检查配置目录及 YAML 格式。\n" + e.Message, 16)); }
         PreviewButton.IsEnabled = SaveButton.IsEnabled = activePage is ISettingsPage;
-        if (SaveState.Text == "尚未保存") SaveState.Text = "已载入 · 未修改";
+        RefreshSaveState();
     }
     async void PreviewChanges(object sender, RoutedEventArgs e) => await context.Run(this, () =>
     {
@@ -117,7 +117,8 @@ public partial class MainWindow : Window
     });
     async void Deploy(object sender, RoutedEventArgs e) => await context.Run(this, async () =>
     {
-        if (activePage is ISettingsPage page && page.IsDirty) throw new InvalidOperationException("请先保存当前修改，再部署应用。");
-        await context.InstalledRunner().RunAsync("deploy"); SaveState.Text = "已应用"; StatusText.Text = "输入配置已由官方部署器应用。";
+        if (activePage is ISettingsPage page && page.HasUnsavedInputEdits) throw new InvalidOperationException("请先保存当前输入设置修改，再部署应用。");
+        if (activePage is ISettingsPage displayPage && displayPage.HasUnsavedDisplayEdits) throw new InvalidOperationException("当前页面有未保存的候选显示修改；请先保存或还原后再部署。");
+        await context.InstalledRunner().RunAsync("deploy"); context.MarkDeployed(); StatusText.Text = "输入配置已由官方部署器应用。";
     });
 }
