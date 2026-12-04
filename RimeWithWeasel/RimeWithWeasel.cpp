@@ -692,6 +692,16 @@ bool RimeWithWeaselHandler::_PrepareSkinStyle(UIStyle& style, std::string& error
     if (!LoadActiveSkin(next, error)) return false;
     if (!m_skin_publisher) m_skin_publisher = std::make_unique<SkinAssetPublisher>();
     if (!PublishSkinStyle(next, *m_skin_publisher, error)) return false;
+    const auto displayPath = SkinDataRoot() / L"display.json";
+    std::error_code ec;
+    if (std::filesystem::exists(displayPath, ec) || !next.skin_images.empty()) {
+      CandidatePlacement placement;
+      if (!LoadCandidatePlacement(displayPath, placement, error)) return false;
+      if (!m_skin_publisher->PublishPlacementSnapshot(
+              SerializeCandidatePlacement(placement), error)) {
+        return false;
+      }
+    }
     style = std::move(next);
     return true;
   } catch (const std::exception&) {

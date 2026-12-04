@@ -11,6 +11,7 @@ struct CandidatePlacement {
 };
 bool LoadCandidatePlacement(const std::filesystem::path& path,
                             CandidatePlacement& placement, std::string& error);
+std::string SerializeCandidatePlacement(const CandidatePlacement& placement);
 void TraceCandidatePresentation(const char* event, bool nativeAllowed,
                                 bool windowCreated, size_t images, HRESULT result);
 std::filesystem::path SkinDataRoot();

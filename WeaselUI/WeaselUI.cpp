@@ -88,11 +88,11 @@ VOID CALLBACK UIImpl::OnTimer(_In_ HWND hwnd,
 bool UI::Create(HWND parent) {
   if (pimpl_) {
     pimpl_->shown = false;
+    pimpl_->panel.SetPlacementPath(placement_preferences_path_);
     pimpl_->panel.Create(
         parent, 0, 0, WS_POPUP,
         WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT,
         0U, 0);
-    pimpl_->panel.SetPlacementPath(placement_preferences_path_);
     if (has_input_position_) pimpl_->panel.MoveTo(input_position_);
     return true;
   }
@@ -101,11 +101,11 @@ bool UI::Create(HWND parent) {
   if (!pimpl_)
     return false;
 
+  pimpl_->panel.SetPlacementPath(placement_preferences_path_);
   pimpl_->panel.Create(
       parent, 0, 0, WS_POPUP,
       WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT,
       0U, 0);
-  pimpl_->panel.SetPlacementPath(placement_preferences_path_);
   if (has_input_position_) pimpl_->panel.MoveTo(input_position_);
   return true;
 }

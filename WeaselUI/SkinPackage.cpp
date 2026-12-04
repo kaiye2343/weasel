@@ -250,6 +250,17 @@ bool LoadCandidatePlacement(const std::filesystem::path& path,
     placement = next; error.clear(); return true;
   } catch (const std::exception& ex) { error = ex.what(); return false; }
 }
+std::string SerializeCandidatePlacement(const CandidatePlacement& placement) {
+  const char* mode = placement.preference == -1 ? "native"
+                   : placement.preference == 0  ? "auto"
+                   : placement.preference == 1  ? "below"
+                   : placement.preference == 2  ? "above"
+                                                : "default";
+  return std::string("{\"schemaVersion\":2,\"candidatePlacement\":\"") + mode +
+         "\",\"candidateOffsetX\":" + std::to_string(placement.offset_x) +
+         ",\"candidateGap\":" + std::to_string(placement.gap) +
+         ",\"avoidDecorations\":" + (placement.avoid_decorations ? "true" : "false") + "}\n";
+}
 void TraceCandidatePresentation(const char* event, bool nativeAllowed,
                                 bool windowCreated, size_t images, HRESULT result) {
   try {

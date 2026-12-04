@@ -13,9 +13,13 @@ class SkinAssetPublisher {
                      std::filesystem::path stateRoot = {});
   bool Publish(const std::vector<std::wstring>& sources,
                std::vector<std::wstring>& published, std::string& error);
+  // Publishes the small placement snapshot that containers read next to the
+  // image cache, using the same staging and ACL rules as published images.
+  bool PublishPlacementSnapshot(const std::string& json, std::string& error);
   bool RecordAndCollect(const std::vector<std::wstring>& live,
                         std::string& error);
   const std::filesystem::path& Root() const { return root_; }
+  static std::filesystem::path DefaultPublishedPlacementPath();
   size_t HashReads() const { return hash_reads_; }
 
  private:

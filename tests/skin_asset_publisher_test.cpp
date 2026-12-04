@@ -574,6 +574,39 @@ int wmain(int argc, wchar_t** argv) {
     listing << "STATE " << Utf8(StateOf(main_root).wstring()) << "\n";
   }
 
+  {
+    std::string placement_error;
+    Check(!publisher.PublishPlacementSnapshot("", placement_error),
+          "empty placement rejected");
+    Check(placement_error == "placement size",
+          "empty placement reports size");
+    Check(!publisher.PublishPlacementSnapshot(std::string(5000, 'x'),
+                                              placement_error),
+          "oversized placement rejected");
+    Check(placement_error == "placement size",
+          "oversized placement reports size");
+    const std::string placement =
+        "{\"schemaVersion\":2,\"candidatePlacement\":\"default\"}\n";
+    Check(publisher.PublishPlacementSnapshot(placement, placement_error),
+          "publish placement snapshot");
+    const fs::path placement_path = main_root / L"placement.json";
+    Check(Exists(placement_path), "placement snapshot exists");
+    const std::vector<BYTE> placement_bytes(
+        reinterpret_cast<const BYTE*>(placement.data()),
+        reinterpret_cast<const BYTE*>(placement.data()) + placement.size());
+    Check(ReadAll(placement_path) == placement_bytes,
+          "placement snapshot has exact bytes");
+    Check(HasProtectedDacl(placement_path), "placement has protected DACL");
+    Check(CheckPackageAce(placement_path, L"S-1-15-2-1", true),
+          "placement grants package all read without write");
+    Check(CheckPackageAce(placement_path, L"S-1-15-2-2", true),
+          "placement grants package restricted read without write");
+    Check(publisher.RecordAndCollect({}, placement_error),
+          "collect succeeds beside placement snapshot");
+    Check(Exists(placement_path) && ReadAll(placement_path) == placement_bytes,
+          "collect keeps placement snapshot");
+  }
+
   std::cout << (g_failures ? "FAIL" : "PASS")
             << " skin asset publisher tests, failures=" << g_failures << "\n";
   Gdiplus::GdiplusShutdown(token);

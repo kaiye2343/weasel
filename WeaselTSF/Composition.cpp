@@ -158,12 +158,12 @@ class CGetTextExtentEditSession : public CEditSession {
 
 STDMETHODIMP CGetTextExtentEditSession::DoEditSession(TfEditCookie ec) {
   com_ptr<ITfInsertAtSelection> pInsertAtSelection;
-  com_ptr<ITfRange> pRangeComposition;
-  ITfRange* pRange;
+  com_ptr<ITfRange> pRange;
+  com_ptr<ITfRange> pRangeFull;
   RECT rc;
   BOOL fClipped;
-  TF_SELECTION selection;
-  ULONG nSelection;
+  TF_SELECTION selection = {};
+  ULONG nSelection = 0;
 
   if (FAILED(_pContext->QueryInterface(IID_ITfInsertAtSelection,
                                        (LPVOID*)&pInsertAtSelection)))
@@ -171,17 +171,36 @@ STDMETHODIMP CGetTextExtentEditSession::DoEditSession(TfEditCookie ec) {
   if (FAILED(_pContext->GetSelection(ec, TF_DEFAULT_SELECTION, 1, &selection,
                                      &nSelection)))
     return E_FAIL;
+  com_ptr<ITfRange> pSelectionRange;
+  pSelectionRange.Attach(selection.range);
 
-  if (_pComposition != nullptr && _pComposition->GetRange(&pRange) == S_OK) {
+  if (_pComposition != nullptr && _pComposition->GetRange(&pRange) == S_OK &&
+      pRange != nullptr) {
+    pRange->Clone(&pRangeFull);
     pRange->Collapse(ec, TF_ANCHOR_START);
   } else {
     // composition end
     // note: selection.range is always an empty range
-    pRange = selection.range;
+    pRange = pSelectionRange;
   }
 
-  if ((_pContextView->GetTextExt(ec, pRange, &rc, &fClipped)) == S_OK &&
+  if (pRange != nullptr &&
+      (_pContextView->GetTextExt(ec, pRange, &rc, &fClipped)) == S_OK &&
       (rc.left != 0 || rc.top != 0)) {
+    RECT rcFull = {};
+    BOOL fClippedFull = FALSE;
+    if (pRangeFull != nullptr &&
+        _pContextView->GetTextExt(ec, pRangeFull, &rcFull, &fClippedFull) ==
+            S_OK &&
+        rcFull.right > rc.right) {
+      const LONG lineHeight = (std::max)(1L, rc.bottom - rc.top);
+      // Keep left alignment on the start anchor while extending horizontal
+      // bounds across a single-line composition for decoration avoidance.
+      if (rcFull.top <= rc.bottom && rcFull.bottom >= rc.top &&
+          (rcFull.bottom - rcFull.top) <= lineHeight * 2) {
+        rc.right = rcFull.right;
+      }
+    }
     // get the foreground window pos and check if rc from GetTextExt is out of
     // window
     if (_enhancedPosition) {

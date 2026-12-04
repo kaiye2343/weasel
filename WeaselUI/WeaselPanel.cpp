@@ -274,6 +274,9 @@ void WeaselPanel::Refresh() {
       m_layout->DoLayout(dc, pDWR);
       ReleaseDC(dc);
     }
+    if (styleChanged && m_placement_path.empty() && m_hWnd && IsWindowVisible()) {
+      ReloadPlacement();
+    }
     _ResizeWindow();
     _RepositionWindow();
     const bool geometryChanged = previousSize != m_skin_size || previousOrigin != m_skin_origin;
@@ -1760,12 +1763,13 @@ void WeaselPanel::_RepositionWindow(const bool& adj) {
       image.OffsetRect(m_skin_origin);
       images.push_back({image.left, image.top, image.right, image.bottom});
     }
+    const int minSpan = DefaultComposingSpan(frame.Width(), DPI_SCALE(96));
     auto placed = PlaceCandidateWindow(
         {m_caret_rect.left, m_caret_rect.top, m_caret_rect.right, m_caret_rect.bottom},
         {rcWorkArea.left, rcWorkArea.top, rcWorkArea.right, rcWorkArea.bottom},
         width, height, {frame.left, frame.top, frame.right, frame.bottom}, images,
         DPI_SCALE(m_placement.offset_x), DPI_SCALE(m_placement.gap),
-        placementPreference, m_placement.avoid_decorations);
+        placementPreference, m_placement.avoid_decorations, minSpan);
     m_istorepos = false;
     SetWindowPos(HWND_TOPMOST, placed.x, placed.y, 0, 0,
                  SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOREDRAW);
@@ -1826,18 +1830,38 @@ void WeaselPanel::_RepositionWindow(const bool& adj) {
 
 void WeaselPanel::ReloadPlacement() {
   try {
-    if (GetPropW(m_hWnd, L"Weasel.RenderProbe")) {
+    if (m_hWnd && GetPropW(m_hWnd, L"Weasel.RenderProbe")) {
       auto count = reinterpret_cast<ULONG_PTR>(GetPropW(m_hWnd, L"Weasel.PlacementReads"));
       SetPropW(m_hWnd, L"Weasel.PlacementReads", reinterpret_cast<HANDLE>(count + 1));
     }
     std::string error;
-    const auto path = m_placement_path.empty() ? SkinDataRoot() / L"display.json" : m_placement_path;
+    std::filesystem::path path = m_placement_path;
+    if (path.empty()) {
+      const auto dataRoot = SkinDataRoot();
+      path = dataRoot / L"display.json";
+      std::error_code ec;
+      const bool localExists = std::filesystem::exists(path, ec);
+      if (ec || !localExists) {
+        const auto published = SkinAssetPublisher::DefaultPublishedPlacementPath();
+        if (!published.empty()) {
+          // Only fall back to the published snapshot when LOCALAPPDATA has not
+          // been redirected to an isolated test sandbox directory.
+          const auto expectedRoot = published.parent_path().parent_path().parent_path().parent_path() / L"ShorekeeperWeasel";
+          std::error_code cmpEc;
+          if ((ec || _wcsicmp(dataRoot.lexically_normal().c_str(),
+                              expectedRoot.lexically_normal().c_str()) == 0) &&
+              std::filesystem::exists(published, cmpEc) && !cmpEc) {
+            path = published;
+          }
+        }
+      }
+    }
     if (!LoadCandidatePlacement(path, m_placement, error))
       _TraceSkinState("placement_invalid_preserving_previous");
   } catch (const std::exception&) {
     _TraceSkinState("placement_invalid_preserving_previous");
   }
-  if (m_layout && IsWindow()) _RepositionWindow();
+  if (m_layout && m_hWnd && IsWindow()) _RepositionWindow();
 }
 
 void WeaselPanel::_TextOut(const CRect& rc,

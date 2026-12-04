@@ -85,4 +85,40 @@ int main() {
       assert(next.x == atDpi.x && next.y == atDpi.y);
     }
   }
+  // Collapsed/zero-width TSF start anchors and 6px IMM anchors must still avoid
+  // bottom wordmarks shifted slightly right of frame.left (e.g. x = +4 DIP),
+  // without letting far-right standing artwork push short compositions away.
+  SkinRect frame0{0, 80, 500, 130};
+  SkinRect wordmark{4, 118, 164, 156};
+  SkinRect rightArt{324, -19, 545, 165};
+  std::vector<SkinRect> shorekeeperLayers{{-29, 28, 46, 90}, wordmark, rightArt};
+  for (int percent : {100, 150, 200}) {
+    auto scale = [percent](int value) { return value * percent / 100; };
+    auto rect = [&](SkinRect r) { return SkinRect{scale(r.left), scale(r.top), scale(r.right), scale(r.bottom)}; };
+    std::vector<SkinRect> layers;
+    for (auto r : shorekeeperLayers) layers.push_back(rect(r));
+    const int minSpan = DefaultComposingSpan(scale(500), scale(96));
+    assert(minSpan == scale(96));
+    // Zero-width start anchor near bottom of screen flips above and clears wordmark.
+    SkinRect zeroBottom{scale(200), scale(850), scale(200), scale(874)};
+    auto legacyZero = PlaceCandidateWindow(zeroBottom, rect(work), scale(650), scale(170), rect(frame0), layers, 0, scale(6), 0, true);
+    assert(legacyZero.above && legacyZero.y + layers[1].bottom > zeroBottom.top);
+    auto fixedZero = PlaceCandidateWindow(zeroBottom, rect(work), scale(650), scale(170), rect(frame0), layers, 0, scale(6), 0, true, minSpan);
+    assert(fixedZero.above && !fixedZero.constrained);
+    assert(fixedZero.y + layers[1].bottom <= zeroBottom.top - scale(6));
+    // 6px IMM anchor behaves identically and clears the wordmark.
+    SkinRect immBottom{scale(200), scale(850), scale(206), scale(874)};
+    auto fixedImm = PlaceCandidateWindow(immBottom, rect(work), scale(650), scale(170), rect(frame0), layers, 0, scale(6), 0, true, minSpan);
+    assert(fixedImm.above && fixedImm.y + layers[1].bottom <= immBottom.top - scale(6));
+    // Below placement with only right-side tall artwork does not add extra top gap
+    // for a narrow anchor, because rightArt (left=324) stays outside minSpan (96).
+    SkinRect zeroMid{scale(200), scale(300), scale(200), scale(324)};
+    std::vector<SkinRect> rightArtOnly{layers[2]};
+    auto midRightOnly = PlaceCandidateWindow(zeroMid, rect(work), scale(650), scale(170), rect(frame0), rightArtOnly, 0, scale(6), 0, true, minSpan);
+    assert(!midRightOnly.above && midRightOnly.y == zeroMid.bottom + scale(6) - scale(frame0.top));
+    // Explicit native mode (-1) and avoidDecorations=false remain unchanged.
+    assert(ResolveCandidatePlacement(-1, true) == -1);
+    auto noAvoid = PlaceCandidateWindow(zeroBottom, rect(work), scale(650), scale(170), rect(frame0), layers, 0, scale(6), 0, false, minSpan);
+    assert(noAvoid.above && noAvoid.y == zeroBottom.top - scale(6) - scale(frame0.bottom));
+  }
 }

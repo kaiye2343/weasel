@@ -39,6 +39,7 @@ namespace fs = std::filesystem;
 constexpr uint64_t kMaxSourceBytes = 100ull * 1024ull * 1024ull;
 constexpr uint64_t kMaxDecodedBytes = 64ull * 1024ull * 1024ull;
 constexpr size_t kMaxRecentBytes = 64ull * 1024ull;
+constexpr size_t kMaxPlacementBytes = 4096;
 constexpr int kRetentionDays = 30;
 
 struct HandleCloser {
@@ -1160,6 +1161,85 @@ bool SkinAssetPublisher::Publish(const std::vector<std::wstring>& sources,
     error = "unexpected";
     return false;
   }
+}
+
+bool SkinAssetPublisher::PublishPlacementSnapshot(const std::string& json,
+                                                  std::string& error) {
+  error.clear();
+  if (json.empty() || json.size() > kMaxPlacementBytes) {
+    error = "placement size";
+    return false;
+  }
+  try {
+    if (root_.empty() || state_root_.empty()) {
+      error = "root unavailable";
+      return false;
+    }
+    SecurityContext security;
+    if (!security.Build(error)) return false;
+    StateLock lock;
+    if (!lock.Acquire(state_root_, security, error)) return false;
+    if (!EnsureDirectory(root_, security.cache_dir_sa,
+                         security.cache_dir_sd.get(), security.ancestor_sa,
+                         security.ancestor_sd.get(), true, error)) {
+      return false;
+    }
+    const fs::path staging_root = state_root_ / L"staging";
+    if (!EnsureDirectory(staging_root, security.state_dir_sa,
+                         security.state_dir_sd.get(), security.ancestor_sa,
+                         security.ancestor_sd.get(), true, error)) {
+      return false;
+    }
+    StagingArea staging(staging_root, security.state_file_sa);
+    const fs::path target = root_ / L"placement.json";
+    const DWORD state = GetFileAttributesW(target.c_str());
+    if (state != INVALID_FILE_ATTRIBUTES) {
+      if (state & FILE_ATTRIBUTE_REPARSE_POINT) {
+        error = "placement reparse";
+        return false;
+      }
+      if (state & FILE_ATTRIBUTE_DIRECTORY) {
+        error = "placement type";
+        return false;
+      }
+      if (!ClearReadonly(target, error)) return false;
+    }
+    fs::path temporary;
+    UniqueHandle handle;
+    if (!staging.Create(temporary, handle, error)) return false;
+    if (!WriteFileBytes(handle.get(),
+                        reinterpret_cast<const BYTE*>(json.data()), json.size(),
+                        error)) {
+      return false;
+    }
+    handle.reset();
+    if (!ApplyFileAcl(temporary, security, true, error)) return false;
+    return MoveIntoPlace(temporary, target, error);
+  } catch (const std::bad_alloc&) {
+    error = "out of memory";
+    return false;
+  } catch (const fs::filesystem_error& exception) {
+    error = "filesystem (win32=" + std::to_string(exception.code().value()) + ")";
+    return false;
+  } catch (...) {
+    error = "unexpected";
+    return false;
+  }
+}
+
+std::filesystem::path SkinAssetPublisher::DefaultPublishedPlacementPath() {
+  PWSTR local = nullptr;
+  if (FAILED(SHGetKnownFolderPath(FOLDERID_LocalAppData,
+                                  KF_FLAG_NO_PACKAGE_REDIRECTION, nullptr,
+                                  &local))) {
+    if (local) CoTaskMemFree(local);
+    return {};
+  }
+  if (!local) return {};
+  const fs::path base(local);
+  CoTaskMemFree(local);
+  return (base / L"Rime" / L"SkinAssets" / L"v1" / L"placement.json")
+      .lexically_normal();
 }
 
 bool SkinAssetPublisher::RecordAndCollect(const std::vector<std::wstring>& live,

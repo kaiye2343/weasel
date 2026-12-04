@@ -48,23 +48,32 @@ inline bool ShouldUpdateCandidateAnchor(SkinRect previous, SkinRect next, bool h
       next.bottom - previous.bottom <= -6 || next.bottom - previous.bottom >= 6;
 }
 
+// Minimum horizontal span (in physical pixels) protected next to a collapsed
+// or narrow caret anchor when the host does not report full composition bounds.
+inline int DefaultComposingSpan(int frameWidth, int preferredSpan) {
+  const int halfFrame = (std::max)(1, frameWidth / 2);
+  return (std::max)(1, (std::min)((std::max)(1, preferredSpan), halfFrame));
+}
+
 // All inputs are physical pixels. frame/images are relative to the window;
 // caret/work are screen coordinates. Never write adjusted coordinates to caret.
 inline CandidateWindowPosition PlaceCandidateWindow(
     SkinRect caret, SkinRect work, int width, int height, SkinRect frame,
     const std::vector<SkinRect>& images, int offsetX, int gap,
-    int preference, bool avoidDecorations) {
+    int preference, bool avoidDecorations, int minComposingSpan = 0) {
   auto clamp = [](int value, int low, int high) {
     return (std::max)(low, (std::min)(value, (std::max)(low, high)));
   };
   const int x = clamp(caret.left + offsetX - frame.left,
                       work.left, work.right - width);
+  const int spanRight =
+      (std::max)(caret.right, caret.left + (std::max)(1, minComposingSpan));
   int top = frame.top, bottom = frame.bottom;
   if (avoidDecorations) {
     for (const auto& image : images) {
       // A right-side character need not move the text down unless it actually
       // intersects the composing text horizontally after screen-edge clamping.
-      if (x + image.left < (std::max)(caret.right, caret.left + 1) &&
+      if (x + image.left < spanRight &&
           x + image.right > caret.left) {
         top = (std::min)(top, image.top);
         bottom = (std::max)(bottom, image.bottom);
