@@ -391,9 +391,7 @@ void DoGaussianBlur(Gdiplus::Bitmap* img, float radiusX, float radiusY) {
   Gdiplus::Bitmap* temp = new Gdiplus::Bitmap(img->GetWidth(), img->GetHeight(),
                                               img->GetPixelFormat());
 
-  Gdiplus::BitmapData bitmapData1;
   Gdiplus::BitmapData bitmapData2;
-  Gdiplus::Rect rect(0, 0, img->GetWidth(), img->GetHeight());
 
   if (Gdiplus::Ok ==
           img->LockBits(
