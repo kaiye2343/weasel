@@ -1,6 +1,6 @@
 # PR 03：长串输入热点优化（前端变宽重绘与核心边界）
 
-状态：待 PR 02 基线与阶段采样完成后实施（Code Review 已识别本仓库前端热路径瓶颈）｜优先级：P1｜依赖：PR 02
+状态：已完成本仓库前端无损热路径优化与回归补强｜优先级：P1｜依赖：PR 02（`3491787`）
 
 ## 目标
 
@@ -58,6 +58,23 @@
 - 同机器、同输入样本 ABBA 重复对照报告：变宽打字场景下 `FileMetadata` 每键由 3～4 降至 0，`PaintSubmit` P50/P95 显著下降并保留原始 CSV/JSON。
 - 候选词内容、顺序、注释、高亮与鼠标命中矩形 100% 不变。
 - 原有重绘回滚负控制（`--redraw-test`）、缩放缓存测试与全套 x64/Win32 CI 0 警告通过；隔离指标与用户实机长句打字体验分别报告。
+
+## 实施结果（2026-12-05）
+
+1. **消除每键磁盘 `last_write_time` 元数据系统调用（`WeaselUI/WeaselPanel.cpp`、`WeaselUI/WeaselPanel.h`）**：
+   - 识别服务端发布的 SHA256 内容寻址不可变资产路径（`<64-hex>.<ext>`），在样式路径与已加载配置一致且未处于失败重试态时，永久跳过每键 `last_write_time` 查询（`FileMetadata == 0`）。
+   - 对预览期非哈希本地源路径增加 1000 ms 轮询节流，并在 `ReloadPlacement()`（窗口由隐藏转显示）与 `_ReleaseSkinImages()` 时重置节流窗口；路径或配置一旦变更（如 `--redraw-test` 资源缺失回滚负控制）立即同步校验，保留完整回滚语义。
+2. **高斯模糊阴影 L1 行主序连续遍历与零临时 `Gdiplus::Bitmap` 分配（`WeaselUI/GdiplusBlur.cpp`）**：
+   - 将 `DoGaussianBlur` 中每帧新建 `Gdiplus::Bitmap` + `LockBits/UnlockBits` 替换为单次 `std::vector<BYTE>` 连续缓冲（无 `thread_local`/全局常驻内存，多宿主 TSF 进程空闲内存增量为 0）。
+   - 新增 `boxBlurT_4_RowMajor` 行主序连续累加实现，替代原先 4 遍跨 `stride` 列主序跳跃访存，并与原算法保持 **100% 逐字节（bit-for-bit）算术等价**，确保 `Weasel.RenderHash` 像素哈希完全不变。
+3. **变宽连续输入缓冲复用与异常安全（`WeaselUI/WeaselPanel.cpp`）**：
+   - 将 `_HighlightText` 内静态裸指针 `pBitmapDropShadow` 改为局部 `std::unique_ptr<Gdiplus::Bitmap>`。
+   - 在 `DoPaint` 静态底图未命中时，使用 `m_skin_base_pixels.clear()`（保持 `_SkinResourceBytes()` 统计为 0，同时保留 `<= 8 MiB` 容量）替代每键 `swap` 释放重分配，消除候选窗逐键变宽时的堆抖动；同时保持 `DoPaint` 局部 `DIBSection` 生命周期，避免 `D2DERR_RECREATE_TARGET` 递归 `Refresh()` 重入风险。
+4. **基准与回归补强（`WeaselSkinPreview/Preview.cpp`）**：
+   - `--performance-test` 新增 `growing`（逐键递增串长与候选宽度）工作负载；
+   - `--redraw-test` 新增 8 步连续变宽重绘断言：验证热输入期间 `FileMetadata` 零冗余轮询，且变宽后缓存底图与禁用缓存重绘 `RenderHash` 逐像素完全一致。
+5. **核心与桥接层核查结论**：
+   - 审查 `RimeWithWeasel.cpp:_Respond` 确认 `body` 已预留 4096 字节且 `style` 仅在首次同步时序列化，无每键重复配置读取；超长不选词拼音的核心耗时位于外部预编译 `librime 1.13.1` 内部 `MakeSentence`，按仓库规范不篡改词库/学习开关、不私自替换固定 `rime.dll`。
 
 ---
 

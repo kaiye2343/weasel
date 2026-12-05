@@ -55,6 +55,15 @@ static inline void ReconfigRoundInfo(IsToRoundStruct& rd,
   }
 }
 
+static bool IsImmutableDigestAssetPath(const std::wstring& rawPath) {
+  if (rawPath.empty()) return false;
+  const auto name = std::filesystem::path(rawPath).filename().wstring();
+  return name.size() > 65 && name[64] == L'.' &&
+         std::all_of(name.begin(), name.begin() + 64, [](wchar_t c) {
+           return (c >= L'0' && c <= L'9') || (c >= L'a' && c <= L'f');
+         });
+}
+
 WeaselPanel::WeaselPanel(weasel::UI& ui)
     : m_layout(NULL),
       m_bg_image(NULL),
@@ -124,7 +133,7 @@ void WeaselPanel::_ReleaseSkinImages() {
   m_skin_config.clear();
   m_skin_rects.clear();
   m_skin_stamps.clear();
-  m_skin_retry_after = 0; m_skin_load_failed = false;
+  m_skin_retry_after = 0; m_skin_stat_next_tick = 0; m_skin_load_failed = false;
 }
 
 void WeaselPanel::_UpdateSkinGeometry() {
@@ -132,14 +141,23 @@ void WeaselPanel::_UpdateSkinGeometry() {
       weasel::performance::GetProcessProbe(),
       weasel::performance::Stage::ResourcePrepare);
   const auto& frame = m_style.skin_frame_image.empty() ? m_style.background_image : m_style.skin_frame_image;
-  std::error_code frameError;
-  if (!frame.empty())
-    weasel::performance::GetProcessProbe().Add(
-        weasel::performance::Counter::FileMetadata);
-  const auto frameStamp = frame.empty() ? std::filesystem::file_time_type{} :
-      std::filesystem::last_write_time(frame, frameError);
-  if (frame != m_skin_frame_path || frameStamp != m_skin_frame_stamp) {
-    m_skin_frame_path = frame; m_skin_frame_stamp = frameStamp;
+  const ULONGLONG nowTick = GetTickCount64();
+  const bool frameUnchanged = (frame == m_skin_frame_path) && !m_bg_image_stale;
+  bool polledMutableStamp = false;
+  if (!frame.empty()) {
+    if (!frameUnchanged || (!IsImmutableDigestAssetPath(frame) && nowTick >= m_skin_stat_next_tick)) {
+      std::error_code frameError;
+      weasel::performance::GetProcessProbe().Add(
+          weasel::performance::Counter::FileMetadata);
+      const auto frameStamp = std::filesystem::last_write_time(frame, frameError);
+      polledMutableStamp = !IsImmutableDigestAssetPath(frame);
+      if (frame != m_skin_frame_path || frameStamp != m_skin_frame_stamp) {
+        m_skin_frame_path = frame; m_skin_frame_stamp = frameStamp;
+        m_bg_image_stale = true; std::vector<BYTE>().swap(m_skin_base_pixels); ++m_skin_revision;
+      }
+    }
+  } else if (!m_skin_frame_path.empty()) {
+    m_skin_frame_path.clear(); m_skin_frame_stamp = {};
     m_bg_image_stale = true; std::vector<BYTE>().swap(m_skin_base_pixels); ++m_skin_revision;
   }
   const CSize base = m_layout->GetContentSize();
@@ -147,19 +165,43 @@ void WeaselPanel::_UpdateSkinGeometry() {
   m_skin_size = base;
   m_skin_rects.clear();
   if (hide_candidates || !m_status.composing || !m_candidateCount ||
-      m_style.layout_type != UIStyle::LAYOUT_HORIZONTAL)
+      m_style.layout_type != UIStyle::LAYOUT_HORIZONTAL) {
+    if (polledMutableStamp) m_skin_stat_next_tick = nowTick + 1000;
     return;
-
-  std::vector<std::filesystem::file_time_type> stamps;
-  for (const auto& image : m_style.skin_images) {
-    std::error_code error;
-    weasel::performance::GetProcessProbe().Add(
-        weasel::performance::Counter::FileMetadata);
-    stamps.push_back(std::filesystem::last_write_time(image.path, error));
   }
-  if (m_skin_config != m_style.skin_images || stamps != m_skin_stamps) {
+
+  const bool layersMatchLoaded = (m_skin_config == m_style.skin_images) &&
+      (m_skin_bitmaps.size() == m_style.skin_images.size());
+  bool allDigestLayers = true;
+  for (const auto& image : m_style.skin_images) {
+    if (!IsImmutableDigestAssetPath(image.path)) {
+      allDigestLayers = false;
+      break;
+    }
+  }
+  const bool needLayerStat = !layersMatchLoaded ||
+      (!m_style.skin_images.empty() && !allDigestLayers && nowTick >= m_skin_stat_next_tick);
+  std::vector<std::filesystem::file_time_type> stamps;
+  bool stampsChanged = false;
+  if (needLayerStat) {
+    stamps.reserve(m_style.skin_images.size());
+    for (const auto& image : m_style.skin_images) {
+      std::error_code error;
+      weasel::performance::GetProcessProbe().Add(
+          weasel::performance::Counter::FileMetadata);
+      stamps.push_back(std::filesystem::last_write_time(image.path, error));
+    }
+    stampsChanged = (stamps != m_skin_stamps);
+    polledMutableStamp = polledMutableStamp || !allDigestLayers;
+  }
+  if (polledMutableStamp) m_skin_stat_next_tick = nowTick + 1000;
+  if (layersMatchLoaded && !stampsChanged && m_skin_load_failed) {
+    m_skin_retry_after = 0;
+    m_skin_load_failed = false;
+  }
+  if (!layersMatchLoaded || stampsChanged) {
     std::vector<std::unique_ptr<Gdiplus::Bitmap>> next;
-    bool valid = m_style.skin_images.empty() || GetTickCount64() >= m_skin_retry_after;
+    bool valid = m_style.skin_images.empty() || nowTick >= m_skin_retry_after;
     std::string failure;
     for (const auto& image : m_style.skin_images) {
       if (!valid) break;
@@ -182,10 +224,10 @@ void WeaselPanel::_UpdateSkinGeometry() {
       m_skin_stamps = std::move(stamps); ++m_skin_revision;
       m_skin_retry_after = 0; m_skin_load_failed = false;
       _TraceSkinState("resources_ready");
-    } else if (GetTickCount64() >= m_skin_retry_after) {
+    } else if (nowTick >= m_skin_retry_after) {
       // Log each actual attempt (at most once/second), including recovery attempts.
       _TraceSkinState("decode_failed_preserving_previous_resources", failure);
-      m_skin_load_failed = true; m_skin_retry_after = GetTickCount64() + 1000;
+      m_skin_load_failed = true; m_skin_retry_after = nowTick + 1000;
     }
   }
   SkinRect bounds{0, 0, base.cx, base.cy};
@@ -681,12 +723,12 @@ void WeaselPanel::_HighlightText(CDCHandle& dc,
     BYTE b = GetBValue(shadowColor);
     BYTE alpha = (BYTE)((shadowColor >> 24) & 255);
     Gdiplus::Color shadow_color = Gdiplus::Color::MakeARGB(alpha, r, g, b);
-    static Gdiplus::Bitmap* pBitmapDropShadow;
-    pBitmapDropShadow = new Gdiplus::Bitmap((INT)rc.Width() + blurMarginX * 2,
-                                            (INT)rc.Height() + blurMarginY * 2,
-                                            PixelFormat32bppPARGB);
+    std::unique_ptr<Gdiplus::Bitmap> pBitmapDropShadow(
+        new Gdiplus::Bitmap((INT)rc.Width() + blurMarginX * 2,
+                            (INT)rc.Height() + blurMarginY * 2,
+                            PixelFormat32bppPARGB));
 
-    Gdiplus::Graphics g_shadow(pBitmapDropShadow);
+    Gdiplus::Graphics g_shadow(pBitmapDropShadow.get());
     g_shadow.SetSmoothingMode(Gdiplus::SmoothingModeHighQuality);
     // dropshadow, draw a roundrectangle to blur
     if (DPI_SCALE(m_style.shadow_offset_x) != 0 ||
@@ -707,15 +749,12 @@ void WeaselPanel::_HighlightText(CDCHandle& dc,
         rect.InflateRect(1, 1);
       }
     }
-    DoGaussianBlur(pBitmapDropShadow, (float)DPI_SCALE(m_style.shadow_radius),
+    DoGaussianBlur(pBitmapDropShadow.get(),
+                   (float)DPI_SCALE(m_style.shadow_radius),
                    (float)DPI_SCALE(m_style.shadow_radius));
 
-    g_back.DrawImage(pBitmapDropShadow, rc.left - blurMarginX,
+    g_back.DrawImage(pBitmapDropShadow.get(), rc.left - blurMarginX,
                      rc.top - blurMarginY);
-
-    // free memory
-    delete pBitmapDropShadow;
-    pBitmapDropShadow = NULL;
   }
 
   // 必须back_color非完全透明才绘制
@@ -1347,8 +1386,11 @@ void WeaselPanel::DoPaint(CDCHandle dc) {
     } else {
       weasel::performance::GetProcessProbe().Add(
           weasel::performance::Counter::BackgroundRebuild);
-      // Drop the previous size before allocating scaled images or a new base.
-      std::vector<BYTE>().swap(m_skin_base_pixels);
+      // Clear logical size for _SkinResourceBytes() budget accounting while
+      // retaining moderate capacity across consecutive width-growth keystrokes.
+      m_skin_base_pixels.clear();
+      if (!cacheBase || m_skin_base_pixels.capacity() > 8ULL * 1024 * 1024)
+        std::vector<BYTE>().swap(m_skin_base_pixels);
       if (background)
         _HighlightText(memDC, backrc, m_style.back_color, m_style.shadow_color,
                      DPI_SCALE(m_style.round_corner_ex), BackType::BACKGROUND,
@@ -1829,6 +1871,7 @@ void WeaselPanel::_RepositionWindow(const bool& adj) {
 }
 
 void WeaselPanel::ReloadPlacement() {
+  m_skin_stat_next_tick = 0;
   try {
     if (m_hWnd && GetPropW(m_hWnd, L"Weasel.RenderProbe")) {
       auto count = reinterpret_cast<ULONG_PTR>(GetPropW(m_hWnd, L"Weasel.PlacementReads"));

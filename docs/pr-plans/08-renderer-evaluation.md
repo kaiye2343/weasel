@@ -1,6 +1,6 @@
 # PR 08：渲染后端决策验证（GDI/D2D 优化后对比 DComp）
 
-状态：暂缓迁移，维持 GDI Layered Window 默认｜优先级：P3｜依赖：PR 02 基线与 PR 03 前端变宽缓存优化
+状态：已完成本阶段架构裁定——维持优化后 GDI Layered Window + DirectWrite 默认，封存实验性 DComp 迁移｜优先级：P3｜依赖：PR 02（`3491787`）与 PR 03
 
 ## 目标
 
@@ -27,6 +27,16 @@
 
 - 决策结论完全基于 PR 02/03 后的真实同条件测量，包含多进程内存开销与 AppContainer 兼容性评估。
 - 主分支默认行为稳定不变，不安装未验收实验版。
+
+## 2026-12-05 评估结论（结合 PR 02 基线与 PR 03 前端优化）
+
+1. **瓶颈归因明确**：
+   - PR 02 纯核心基线（`3491787`）与代码审查表明：本仓库前端此前在长句变宽打字时的额外开销主要来自 `_UpdateSkinGeometry` 每键磁盘 `last_write_time` 系统调用、候选框变宽触发 `GdiplusBlur` 列主序跨行失配与临时 `Gdiplus::Bitmap` 分配、以及 `m_skin_base_pixels` 逐键释放重分配，而非 `UpdateLayeredWindow` 本身（在既有合成微基准中缓存 GDI 完成 P50 仅 `0.027—0.170 ms`，低于 WARP/D2D 读回路径 `0.127—0.728 ms`）。
+   - PR 03 已在不引入任何新设备句柄、不增加多宿主进程常驻显存/内存的前提下消除了上述前端抖动，并保持 `RenderHash` 逐像素完全一致。
+2. **多进程内存与宿主兼容性裁定**：
+   - 输入法前端 `weasel.dll`／`weaselx64.dll` 会被注入桌面数十个宿主进程（含低完整性 AppContainer 如 Windows 搜索框、远程桌面及无硬件加速环境）。引入每进程 D3D11/DComp 交换链不仅存在多进程显存乘数开销，且实验分支 `codex/dcomp-skin-migration` 尚未具备九宫格框体、框外多层装饰扩展画布、`DXGI_ERROR_DEVICE_REMOVED` 无感恢复与跨屏 DPI 漫游的完整等价能力。
+3. **最终架构决定**：
+   - **正式维持优化后的 GDI `UpdateLayeredWindow` + DirectWrite + 两级缓存作为主分支默认渲染后端**；不向设置中心暴露渲染后端实验开关，归档冻结 DComp 迁移探索，直至未来出现经真实端到端测量证实无法在 GDI 路径解决的新视觉需求。详见 [RENDERER-EVALUATION.md](../RENDERER-EVALUATION.md)。
 
 ---
 

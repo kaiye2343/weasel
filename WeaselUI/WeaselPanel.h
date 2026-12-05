@@ -136,6 +136,7 @@ class WeaselPanel
   bool m_skin_base_background = false;
   std::vector<CRect> m_skin_rects;
   ULONGLONG m_skin_retry_after = 0;
+  ULONGLONG m_skin_stat_next_tick = 0;
   bool m_skin_load_failed = false;
   size_t m_skin_revision = 0;
   std::vector<std::filesystem::file_time_type> m_skin_stamps;

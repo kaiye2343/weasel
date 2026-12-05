@@ -1,5 +1,6 @@
 #include "stdafx.h"
 #include "GdiplusBlur.h"
+#include <vector>
 
 namespace weasel {
 /* start image gauss blur functions from
@@ -261,6 +262,54 @@ void boxBlurT_4(BYTE* scl,
   }
 }
 
+static void boxBlurT_4_RowMajor(const BYTE* scl,
+                                BYTE* tcl,
+                                int w,
+                                int h,
+                                int r,
+                                int stride,
+                                int* acc) {
+  const float iarr = (float)(1.0f / (r + r + 1.0f));
+  const int rowBytes = w * 4;
+  const BYTE* firstRow = scl;
+  const BYTE* lastRow = scl + static_cast<size_t>(stride) * (h - 1);
+  for (int k = 0; k < rowBytes; ++k)
+    acc[k] = (r + 1) * firstRow[k];
+  for (int j = 0; j < r; ++j) {
+    const BYTE* row = scl + static_cast<size_t>(j) * stride;
+    for (int k = 0; k < rowBytes; ++k)
+      acc[k] += row[k];
+  }
+  for (int j = 0; j <= r; ++j) {
+    const BYTE* addRow = scl + static_cast<size_t>(j + r) * stride;
+    BYTE* outRow = tcl + static_cast<size_t>(j) * stride;
+    for (int k = 0; k < rowBytes; ++k) {
+      const int val = acc[k] + addRow[k] - firstRow[k];
+      acc[k] = val;
+      outRow[k] = static_cast<BYTE>(myround(val * iarr));
+    }
+  }
+  for (int j = r + 1; j < h - r; ++j) {
+    const BYTE* addRow = scl + static_cast<size_t>(j + r) * stride;
+    const BYTE* subRow = scl + static_cast<size_t>(j - r - 1) * stride;
+    BYTE* outRow = tcl + static_cast<size_t>(j) * stride;
+    for (int k = 0; k < rowBytes; ++k) {
+      const int val = acc[k] + addRow[k] - subRow[k];
+      acc[k] = val;
+      outRow[k] = static_cast<BYTE>(myround(val * iarr));
+    }
+  }
+  for (int j = h - r; j < h; ++j) {
+    const BYTE* subRow = scl + static_cast<size_t>(j - r - 1) * stride;
+    BYTE* outRow = tcl + static_cast<size_t>(j) * stride;
+    for (int k = 0; k < rowBytes; ++k) {
+      const int val = acc[k] + lastRow[k] - subRow[k];
+      acc[k] = val;
+      outRow[k] = static_cast<BYTE>(myround(val * iarr));
+    }
+  }
+}
+
 void boxBlur_4(BYTE* scl,
                BYTE* tcl,
                int w,
@@ -268,10 +317,14 @@ void boxBlur_4(BYTE* scl,
                int rx,
                int ry,
                int bpp,
-               int stride) {
-  memcpy(tcl, scl, stride * h);
+               int stride,
+               int* colAcc) {
+  memcpy(tcl, scl, static_cast<size_t>(stride) * h);
   boxBlurH_4(tcl, scl, w, h, rx, bpp, stride);
-  boxBlurT_4(scl, tcl, w, h, ry, bpp, stride);
+  if (colAcc && w > 0 && h > 2 * ry + 1 && ry >= 0 && bpp == 4 && stride >= w * 4)
+    boxBlurT_4_RowMajor(scl, tcl, w, h, ry, stride, colAcc);
+  else
+    boxBlurT_4(scl, tcl, w, h, ry, bpp, stride);
 }
 
 void gaussBlur_4(BYTE* scl,
@@ -288,10 +341,16 @@ void gaussBlur_4(BYTE* scl,
   int bxsY[4];
   boxesForGauss(ry, bxsY, 4);
 
-  boxBlur_4(scl, tcl, w, h, (bxsX[0] - 1) / 2, (bxsY[0] - 1) / 2, bpp, stride);
-  boxBlur_4(tcl, scl, w, h, (bxsX[1] - 1) / 2, (bxsY[1] - 1) / 2, bpp, stride);
-  boxBlur_4(scl, tcl, w, h, (bxsX[2] - 1) / 2, (bxsY[2] - 1) / 2, bpp, stride);
-  boxBlur_4(scl, tcl, w, h, (bxsX[3] - 1) / 2, (bxsY[3] - 1) / 2, bpp, stride);
+  std::vector<int> colAcc;
+  if (w > 0 && bpp == 4) {
+    colAcc.resize(static_cast<size_t>(w) * 4);
+  }
+  int* accPtr = colAcc.empty() ? nullptr : colAcc.data();
+
+  boxBlur_4(scl, tcl, w, h, (bxsX[0] - 1) / 2, (bxsY[0] - 1) / 2, bpp, stride, accPtr);
+  boxBlur_4(tcl, scl, w, h, (bxsX[1] - 1) / 2, (bxsY[1] - 1) / 2, bpp, stride, accPtr);
+  boxBlur_4(scl, tcl, w, h, (bxsX[2] - 1) / 2, (bxsY[2] - 1) / 2, bpp, stride, accPtr);
+  boxBlur_4(scl, tcl, w, h, (bxsX[3] - 1) / 2, (bxsY[3] - 1) / 2, bpp, stride, accPtr);
 }
 
 void DoGaussianBlur(Gdiplus::Bitmap* img, float radiusX, float radiusY) {
@@ -300,6 +359,8 @@ void DoGaussianBlur(Gdiplus::Bitmap* img, float radiusX, float radiusY) {
 
   const int w = img->GetWidth();
   const int h = img->GetHeight();
+  if (w <= 0 || h <= 0)
+    return;
 
   if (radiusX > w / 2) {
     radiusX = (float)(w / 2);
@@ -307,6 +368,24 @@ void DoGaussianBlur(Gdiplus::Bitmap* img, float radiusX, float radiusY) {
 
   if (radiusY > h / 2) {
     radiusY = (float)(h / 2);
+  }
+
+  Gdiplus::BitmapData bitmapData1;
+  Gdiplus::Rect rect(0, 0, w, h);
+  if (Gdiplus::Ok ==
+      img->LockBits(
+          &rect, Gdiplus::ImageLockModeRead | Gdiplus::ImageLockModeWrite,
+          img->GetPixelFormat(), &bitmapData1)) {
+    const int bpp = 4;
+    const int stride = bitmapData1.Stride;
+    if (stride > 0) {
+      std::vector<BYTE> scratch(static_cast<size_t>(stride) * h);
+      gaussBlur_4(static_cast<BYTE*>(bitmapData1.Scan0), scratch.data(), w, h,
+                  radiusX, radiusY, bpp, stride);
+      img->UnlockBits(&bitmapData1);
+      return;
+    }
+    img->UnlockBits(&bitmapData1);
   }
 
   Gdiplus::Bitmap* temp = new Gdiplus::Bitmap(img->GetWidth(), img->GetHeight(),
