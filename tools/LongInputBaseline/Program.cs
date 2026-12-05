@@ -39,6 +39,8 @@ internal static class Baseline
     internal static async Task Run(Dictionary<string, string> options)
     {
         if (!OperatingSystem.IsWindows() || RuntimeInformation.ProcessArchitecture != Architecture.X64) throw new InvalidOperationException("Requires Windows x64");
+        // Managed layout assertions only: reads no native library and writes nothing.
+        NativeRime.VerifyAbiContracts();
         string Required(string key) => options.TryGetValue(key, out string? value) ? value : throw new ArgumentException("Missing " + key);
         string engine = Path.GetFullPath(Required("--engine")), output = Path.GetFullPath(Required("--output"));
         string revision = Required("--revision");
@@ -55,6 +57,16 @@ internal static class Baseline
         if (corpus.SchemaVersion != 1 || corpus.Cases.Length is < 1 or > 8 || corpus.Lengths.Length is < 1 or > 8 || corpus.Lengths.Any(n => n is < 1 or > 128) || corpus.Cases.Any(c => c.Id.Length > 64 || c.Seed.Length == 0 || c.Seed.Any(ch => ch is < 'a' or > 'z'))) throw new InvalidDataException("Invalid synthetic corpus");
         Directory.CreateDirectory(output);
         File.WriteAllText(Path.Combine(output, ".isolated-baseline"), revision);
+        // Redirect the process environment before any native load or Rime call, so librime cannot
+        // fall back to the daily %APPDATA% even during RimeSetup/RimeInitialize.
+        string sandbox = Path.Combine(output, "sandbox-env");
+        foreach (string name in new[] { "appdata", "localappdata", "temp" }) Directory.CreateDirectory(Path.Combine(sandbox, name));
+        Environment.SetEnvironmentVariable("APPDATA", Path.Combine(sandbox, "appdata"));
+        Environment.SetEnvironmentVariable("LOCALAPPDATA", Path.Combine(sandbox, "localappdata"));
+        Environment.SetEnvironmentVariable("TEMP", Path.Combine(sandbox, "temp"));
+        Environment.SetEnvironmentVariable("TMP", Path.Combine(sandbox, "temp"));
+        if (!(Environment.GetEnvironmentVariable("APPDATA") ?? "").StartsWith(output, StringComparison.OrdinalIgnoreCase)) throw new InvalidOperationException("Sandbox environment redirect failed; librime could reach daily user data");
+
         var total = Stopwatch.StartNew(); string builder = Path.Combine(output, "builder"), shared = Path.Combine(output, "static");
         Directory.CreateDirectory(builder); Directory.CreateDirectory(shared);
         foreach (string file in fixtureFiles.Keys.Where(f => f.EndsWith(".yaml"))) { File.Copy(Path.Combine(fixture, file), Path.Combine(builder, file)); File.Copy(Path.Combine(fixture, file), Path.Combine(shared, file)); }
@@ -115,6 +127,7 @@ internal static class Baseline
             var trial = new Trial(input.Id, length, repeat, repeat < 0, samples.ToArray()); trials.Add(trial);
             await File.WriteAllTextAsync(Path.Combine(user, "samples.json"), JsonSerializer.Serialize(trial, Json));
         }
+        if (Directory.GetDirectories(Path.Combine(sandbox, "appdata"), "*.userdb", SearchOption.AllDirectories).Length != 0) throw new InvalidDataException("Learning data escaped to the sandboxed %APPDATA% instead of the explicit trial user directory");
         var groups = trials.GroupBy(t => (t.CaseId, t.TargetLength)).Select(g =>
         {
             var measured = g.Where(t => !t.Warmup).ToArray(); var reference = measured[0].Samples;
@@ -127,7 +140,7 @@ internal static class Baseline
         }).ToArray();
         if (!compiledBefore.OrderBy(p => p.Key).SequenceEqual(Inventory(shared).OrderBy(p => p.Key)) || !fixtureFiles.OrderBy(p => p.Key).SequenceEqual(Inventory(fixture).OrderBy(p => p.Key))) throw new IOException("Static or source fixture changed during measurement");
         var process = Process.GetCurrentProcess();
-        var report = new { schemaVersion = 1, sourceRevision = revision, engineSha256 = CoreHash, engineVersion = Marshal.PtrToStringUTF8(NativeRime.RimeGetVersion()),
+        var report = new { schemaVersion = 1, sourceRevision = revision, engineSha256 = CoreHash, engineVersion = NativeRime.ReadVersion(),
             fixture = fixtureFiles, compiledFixture = compiledBefore, os = RuntimeInformation.OSDescription, runtime = RuntimeInformation.FrameworkDescription,
             architecture = RuntimeInformation.ProcessArchitecture.ToString(), cpu = Environment.GetEnvironmentVariable("PROCESSOR_IDENTIFIER"), logicalProcessors = Environment.ProcessorCount,
             stopwatchFrequency = Stopwatch.Frequency, warmupRepetitions = warmup, measuredRepetitions = repeats, quantile = "nearest-rank ceil(p*n)-1; pooled key samples within each case/target length; warmup excluded",
@@ -145,6 +158,7 @@ internal static class Baseline
         var a = new Sample(1, true, 1, 1, 1, 0, 0, [new("你好", "ni hao"), new("拟好", "ni hao")], "x");
         Check(SameSemantics(a, a with { CoreMs = 900 })); Check(!SameSemantics(a, a with { Candidates = a.Candidates.Reverse().ToArray() }));
         Check(!SameSemantics(a, a with { Candidates = [new("你好", "other")] })); Check(!SameSemantics(a, a with { Highlight = 1 }));
-        Console.WriteLine("PASS 6 baseline statistics and candidate-order contracts");
+        NativeRime.VerifyAbiContracts();
+        Console.WriteLine("PASS 7 baseline statistics, candidate-order and rime_api_1.13.1 x64 ABI contracts");
     }
 }
