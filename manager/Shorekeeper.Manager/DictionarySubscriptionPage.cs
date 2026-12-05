@@ -96,6 +96,23 @@ public sealed class DictionarySubscriptionPage : UserControl
             var toggle = Elements.Button(enabled ? "从当前方案停用" : "启用到当前方案", async () => await context.Run(this, async () =>
             {
                 context.Report("正在检查词库编码和方案补丁…");
+                if (!enabled)
+                {
+                    var report = await Task.Run(() => library.AnalyzeCompatibility(subscription.Id, schema!));
+                    if (!report.IsFullyCompatible && report.CanSkipIncompatible)
+                    {
+                        string samples = string.Join("\n", report.Samples.Take(5).Select(s => $"· {s.Word}（{s.Code}；缺失：{string.Join("、", s.MissingSyllables)}）"));
+                        var choice = MessageBox.Show(
+                            $"检测到 {report.IncompatibleEntries:N0} / {report.TotalEntries:N0} 条词条包含当前方案字表未收录的 {report.MissingSyllables.Count} 种音节（兼容词条 {report.CompatibleEntries:N0} 条）。\n\n示例：\n{samples}\n\n是否跳过这 {report.IncompatibleEntries:N0} 条不兼容词条并进入变更预览？（原始下载缓存保持不变，不会自动猜测读音。）",
+                            "词库编码兼容性审阅",
+                            MessageBoxButton.YesNo,
+                            MessageBoxImage.Question);
+                        if (choice != MessageBoxResult.Yes) { context.Report("已取消启用，原词库与方案配置保持不变。"); return; }
+                        var filteredPlan = await Task.Run(() => library.PreviewEnable(subscription.Id, schema!, true, allowSkipIncompatible: true));
+                        await Save(filteredPlan, $"备份并保存挂载修改（已跳过 {report.IncompatibleEntries:N0} 条不兼容词条，稍后部署）");
+                        return;
+                    }
+                }
                 var plan = await Task.Run(() => library.PreviewEnable(subscription.Id, schema!, !enabled));
                 await Save(plan, "备份并保存挂载修改（稍后部署）");
             }));

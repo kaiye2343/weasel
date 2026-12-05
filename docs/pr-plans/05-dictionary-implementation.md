@@ -1,6 +1,6 @@
 # PR 05：词库兼容性与订阅健壮性实现
 
-状态：部分阻塞（编码适配策略依赖 PR 04 用户确认；已确认的静态缺陷修复可随本 PR 一并交付）｜优先级：P1｜依赖：PR 04
+状态：已完成｜优先级：P1｜依赖：PR 04（已同步落地）
 
 ## 目标
 
@@ -39,3 +39,13 @@
   2. 多音字、特殊角色名、带调/无调混杂、辅助码差异词条在启用预览、更新重算、版本回退、手动修改冲突拒绝（`RequireOwned`）下的完整行为；
   3. 隔离 Rime 部署测试（`test-deployer-cli.ps1` 或专用夹具）确认生成的 `sub_<id>.dict.yaml` 编译 0 错误且可检索目标词条。
 - 自动回归与用户实机验收分别记录。
+
+## 实施结果（2026-12-05）
+
+1. **健壮性缺陷修复（`DictionarySubscriptions.cs`）**：
+   - `PreviewRemove` 改用非注释行完整标识符边界匹配（`MentionsDictionary`），并对 `.dict.yaml` 仅扫描 `...` 前 YAML 表头，彻底消除 `sub_moe_plain` 误拦 `sub_moe` 移除的前缀碰撞缺陷；
+   - `CollectAllowedSyllables` 支持 `script_translator` 与 `script_translator@*` 命名实例；
+   - `DictionaryText.Parse` 支持四列 `[text, code, weight, stem]` 只读解析及连字符 `-` 音节字符。
+2. **高兼容度审阅跳过与所有权追踪（`DictionarySubscriptions.cs`、`DictionarySubscriptionPage.cs`）**：
+   - 新增 `AnalyzeCompatibility` 返回 `DictionaryCompatibilityReport`（总词条、兼容数、不兼容数、按频次排序的缺失音节与前 10 条样本）；
+   - 默认 `PreviewEnable` 维持 100% 严格拒绝；当兼容率 `>= 90%`（`CanSkipIncompatible`）且经用户明确确认（`allowSkipIncompatible: true`）时，`RenderFiltered` 在不修改源缓存、不猜读音的前提下跳过不兼容词条，写入审计注释，并通过 `SkipIncompatible` + `InstalledHash` 保证后续 `RequireOwned` 手动编辑保护、`PreviewImport` 更新重算与 `PreviewRollback` 版本回退闭环一致；`< 90%` 兼容（如带调/无调选反或辅助码缺失）继续硬性拒绝。

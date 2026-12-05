@@ -108,6 +108,67 @@ static class DictionarySubscriptionTests
         check(File.ReadAllText(Path.Combine(library.Library, "game", "subscription.json")) == indexBefore, "network failure does not mutate local state");
         handler.Fail = false; handler.Oversized = true;
         await RejectAsync(() => DictionarySubscriptions.Download(client, address), check, "download checks advertised size before reading");
+
+        // PR 05: prefix collision fix (sub_moe vs sub_moe_plain) and YAML comment ignoring.
+        var moe = library.PreviewImport("moe", "萌娘带声调", "", Dictionary("守岸人\tshǒu àn rén\t100\n")); moe.Save(root);
+        var moePlain = library.PreviewImport("moe_plain", "萌娘无声调", "", Dictionary("守岸人\tshou an ren\t100\n")); moePlain.Save(root);
+        File.WriteAllText(Path.Combine(root, "toneless.schema.yaml"), "engine:\n  translators: [script_translator@main]\ntranslator:\n  dictionary: toneless_main\n");
+        File.WriteAllBytes(Path.Combine(root, "toneless_main.dict.yaml"), Dictionary("守\tshou\t1\n岸\tan\t1\n人\tren\t1\n"));
+        library.PreviewEnable("moe_plain", "toneless", true).Save(root);
+        File.AppendAllText(Path.Combine(root, "toneless.custom.yaml"), "# comment mentioning sub_moe must not block removal\n");
+        reject(() => library.PreviewRemove("moe_plain"), "cannot remove enabled moe_plain subscription");
+        var removeMoe = library.PreviewRemove("moe");
+        removeMoe.Save(root);
+        check(library.List().All(s => s.Id != "moe") && library.IsEnabled("moe_plain", "toneless"), "enabling sub_moe_plain or commenting sub_moe does not block removing sub_moe");
+
+        // PR 05: 4-column [text, code, weight, stem] and hyphenated syllable parsing + script_translator@main support.
+        byte[] stemDict = Dictionary("守岸人\tshou-an ren\t120\tsar\n", extraHeader: "columns: [text, code, weight, stem]\n");
+        File.WriteAllBytes(Path.Combine(root, "toneless_main.dict.yaml"), Dictionary("守\tshou-an\t1\n人\tren\t1\n"));
+        library.PreviewImport("stemmed", "含造词码词库", "", stemDict).Save(root);
+        library.PreviewEnable("stemmed", "toneless", true).Save(root);
+        string renderedStem = File.ReadAllText(Path.Combine(root, "sub_stemmed.dict.yaml"));
+        check(renderedStem.Contains("守岸人\tshou-an ren\t120\n") && !renderedStem.Contains("\tsar"), "stem column and hyphenated syllables parse cleanly without corrupting weight");
+
+        // PR 04/05: compatibility analysis and user-reviewed skipping (>= 90% compatible allowed on opt-in; < 90% rejected).
+        var lowCompat = library.AnalyzeCompatibility("plain", "wanxiang_work");
+        check(!lowCompat.IsFullyCompatible && !lowCompat.CanSkipIncompatible, "toneless dictionary on toned schema is below 90% threshold and cannot skip");
+        reject(() => library.PreviewEnable("plain", "wanxiang_work", true, allowSkipIncompatible: true), "reject skipping when compatibility is below 90%");
+
+        var twentyBuilder = new StringBuilder();
+        for (int i = 0; i < 19; i++) twentyBuilder.Append($"守岸人{i}\tshǒu àn rén\t{100 + i}\n");
+        twentyBuilder.Append("奥特曼妹妹\tshǒu àn mei\t90\n");
+        byte[] partialV1 = Dictionary(twentyBuilder.ToString(), "1.0");
+        library.PreviewImport("partial", "高兼容度词库", "https://example.invalid/partial.dict.yaml", partialV1).Save(root);
+        var compatReport = library.AnalyzeCompatibility("partial", "wanxiang_work");
+        check(compatReport.TotalEntries == 20 && compatReport.CompatibleEntries == 19 && compatReport.IncompatibleEntries == 1 &&
+              compatReport.CanSkipIncompatible && compatReport.MissingSyllables.SequenceEqual(new[] { "mei" }) &&
+              compatReport.Samples.Single().Word == "奥特曼妹妹",
+              "compatibility report enumerates exact counts missing syllables and samples");
+        reject(() => library.PreviewEnable("partial", "wanxiang_work", true, allowSkipIncompatible: false), "strict enable still rejects any missing syllable by default");
+        library.PreviewEnable("partial", "wanxiang_work", true, allowSkipIncompatible: true).Save(root);
+        string partialInstalledPath = Path.Combine(root, "sub_partial.dict.yaml");
+        string partialInstalledV1 = File.ReadAllText(partialInstalledPath);
+        string partialMetaHashV1 = library.Read("partial").CurrentHash;
+        string partialCachePathV1 = Path.Combine(library.Library, "partial", partialMetaHashV1 + ".dict.yaml");
+        check(partialInstalledV1.Contains("# Filtered incompatible entries: 1 / 20") &&
+              partialInstalledV1.Contains("守岸人0\tshǒu àn rén\t100\n") &&
+              !partialInstalledV1.Contains("奥特曼妹妹") &&
+              File.ReadAllText(partialCachePathV1).Contains("奥特曼妹妹"),
+              "reviewed skip filters installed file without modifying original cached dictionary");
+
+        byte[] partialV2 = Dictionary(twentyBuilder + "漂泊者\tpiāo bó zhě\t95\n", "2.0");
+        File.AppendAllText(partialInstalledPath, "手改词\tshǒu àn\t50\n");
+        reject(() => library.PreviewImport("partial", "高兼容度词库", "https://example.invalid/partial.dict.yaml", partialV2),
+               "RequireOwned detects manual edits on filtered installed dictionary");
+        File.WriteAllText(partialInstalledPath, partialInstalledV1);
+        library.PreviewImport("partial", "高兼容度词库", "https://example.invalid/partial.dict.yaml", partialV2).Save(root);
+        string partialInstalledV2 = File.ReadAllText(partialInstalledPath);
+        check(partialInstalledV2.Contains("# Filtered incompatible entries: 1 / 21") &&
+              partialInstalledV2.Contains("漂泊者\tpiāo bó zhě\t95\n") &&
+              !partialInstalledV2.Contains("奥特曼妹妹"),
+              "updating filtered subscription recalculates skipped entries and InstalledHash");
+        library.PreviewRollback("partial", partialMetaHashV1).Save(root);
+        check(File.ReadAllText(partialInstalledPath) == partialInstalledV1, "rolling back filtered subscription restores exact v1 filtered dictionary");
     }
     static async Task RejectAsync(Func<Task> action, Action<bool, string> check, string name)
     {

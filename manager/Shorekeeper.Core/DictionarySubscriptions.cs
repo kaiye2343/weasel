@@ -10,6 +10,19 @@ namespace Shorekeeper.Core;
 
 public sealed record DictionarySource(string Id, string Name, string Url, string Description);
 public sealed record DictionaryRevision(string Hash, string Version, int Entries, DateTimeOffset DownloadedAt);
+public sealed record DictionaryCompatibilitySample(string Word, string Code, IReadOnlyList<string> MissingSyllables);
+public sealed record DictionaryCompatibilityReport(
+    string Schema,
+    int TotalEntries,
+    int CompatibleEntries,
+    int IncompatibleEntries,
+    IReadOnlyList<string> MissingSyllables,
+    IReadOnlyList<DictionaryCompatibilitySample> Samples)
+{
+    public bool IsFullyCompatible => IncompatibleEntries == 0 && TotalEntries > 0;
+    public bool CanSkipIncompatible => CompatibleEntries > 0 && IncompatibleEntries > 0 && (long)CompatibleEntries * 10 >= (long)TotalEntries * 9;
+}
+
 public sealed class DictionarySubscription
 {
     public int SchemaVersion { get; set; } = 1;
@@ -17,6 +30,8 @@ public sealed class DictionarySubscription
     public string Name { get; set; } = "";
     public string Url { get; set; } = "";
     public string CurrentHash { get; set; } = "";
+    public bool SkipIncompatible { get; set; }
+    public string InstalledHash { get; set; } = "";
     public List<DictionaryRevision> Revisions { get; set; } = [];
     [System.Text.Json.Serialization.JsonIgnore]
     public string DictionaryName => "sub_" + Id;
@@ -66,6 +81,8 @@ public sealed class DictionarySubscriptions
         var value = SkinJson.Read<DictionarySubscription>(Index(id));
         if (value.SchemaVersion != 1 || value.Id != id || value.Revisions.Count is < 1 or > 100 || value.Revisions.All(r => r.Hash != value.CurrentHash))
             throw new InvalidDataException("词库订阅记录无效。");
+        if (!string.IsNullOrEmpty(value.InstalledHash) && !Regex.IsMatch(value.InstalledHash, "^[A-F0-9]{64}$"))
+            throw new InvalidDataException("词库安装摘要无效。");
         foreach (var revision in value.Revisions) Cache(id, revision.Hash);
         return value;
     }
@@ -121,8 +138,19 @@ public sealed class DictionarySubscriptions
         if (File.Exists(installed))
         {
             RequireOwned(subscription);
-            foreach (string schema in EnabledSchemas(id)) RequireCompatible(schema, dictionary);
-            changes.Add(Change(installed, dictionary.Render(subscription.DictionaryName)));
+            var schemas = EnabledSchemas(id);
+            var (rendered, skipped) = RenderForSchemas(subscription.DictionaryName, dictionary, schemas, subscription.SkipIncompatible);
+            changes.Add(Change(installed, rendered));
+            if (schemas.Count > 0)
+            {
+                subscription.SkipIncompatible = skipped > 0;
+                subscription.InstalledHash = skipped > 0 ? Hash(rendered) : "";
+            }
+            else
+            {
+                subscription.SkipIncompatible = false;
+                subscription.InstalledHash = "";
+            }
         }
         subscription.Name = name; subscription.CurrentHash = hash;
         if (subscription.Revisions.All(r => r.Hash != hash)) subscription.Revisions.Insert(0, new(hash, dictionary.Version, dictionary.Entries, DateTimeOffset.UtcNow));
@@ -148,7 +176,11 @@ public sealed class DictionarySubscriptions
     }
     void RequireOwned(DictionarySubscription subscription)
     {
-        if (File.ReadAllText(Installed(subscription.Id)) != Current(subscription).Render(subscription.DictionaryName))
+        string actual = File.ReadAllText(Installed(subscription.Id));
+        bool owned = !string.IsNullOrEmpty(subscription.InstalledHash)
+            ? Hash(actual) == subscription.InstalledHash
+            : actual == Current(subscription).Render(subscription.DictionaryName);
+        if (!owned)
             throw new IOException("已安装词库被手动修改，请先导出个人修改；本次不会覆盖。");
     }
     public ConfigurationPlan PreviewRollback(string id, string hash)
@@ -158,8 +190,23 @@ public sealed class DictionarySubscriptions
         if (hash == subscription.CurrentHash) return new([]);
         var dictionary = Current(subscription, hash);
         var changes = new List<ConfigChange>();
-        foreach (string schema in EnabledSchemas(id)) RequireCompatible(schema, dictionary);
-        if (File.Exists(Installed(id))) { RequireOwned(subscription); changes.Add(Change(Installed(id), dictionary.Render(subscription.DictionaryName))); }
+        var schemas = EnabledSchemas(id);
+        var (rendered, skipped) = RenderForSchemas(subscription.DictionaryName, dictionary, schemas, subscription.SkipIncompatible);
+        if (File.Exists(Installed(id)))
+        {
+            RequireOwned(subscription);
+            changes.Add(Change(Installed(id), rendered));
+            if (schemas.Count > 0)
+            {
+                subscription.SkipIncompatible = skipped > 0;
+                subscription.InstalledHash = skipped > 0 ? Hash(rendered) : "";
+            }
+            else
+            {
+                subscription.SkipIncompatible = false;
+                subscription.InstalledHash = "";
+            }
+        }
         subscription.CurrentHash = hash; changes.Add(Change(Index(id), Json(subscription))); return new(changes);
     }
     public void Export(string id, string destination)
@@ -168,14 +215,35 @@ public sealed class DictionarySubscriptions
         File.WriteAllText(destination, Current(subscription).Render(subscription.DictionaryName), new UTF8Encoding(false));
     }
 
+    static bool MentionsDictionary(string filePath, string yamlText, string dictionaryName)
+    {
+        bool isDict = filePath.EndsWith(".dict.yaml", StringComparison.OrdinalIgnoreCase);
+        var pattern = new Regex($@"(?<![A-Za-z0-9_]){Regex.Escape(dictionaryName)}(?![A-Za-z0-9_])", RegexOptions.CultureInvariant);
+        using var reader = new StringReader(yamlText);
+        string? line;
+        while ((line = reader.ReadLine()) != null)
+        {
+            if (isDict && line.Trim() == "...") break;
+            string stripped = Regex.Replace(line, @"(^|\s)#.*$", "");
+            if (stripped.Length > 0 && pattern.IsMatch(stripped)) return true;
+        }
+        return false;
+    }
+
     public ConfigurationPlan PreviewRemove(string id)
     {
         var subscription = Read(id);
-        // References outside this page are also protected; never delete a dictionary still mentioned in editable YAML.
-        if (Directory.GetFiles(Root, "*.yaml").Any(p => p != Installed(id) && File.ReadAllText(Safe(Path.GetFileName(p))).Contains(subscription.DictionaryName, StringComparison.Ordinal)))
+        string installedPath = Installed(id);
+        // References outside this page are also protected; match complete dictionary tokens so sub_moe_plain does not block sub_moe.
+        if (Directory.GetFiles(Root, "*.yaml").Any(p =>
+        {
+            string safePath = Safe(Path.GetFileName(p));
+            return !string.Equals(safePath, installedPath, StringComparison.OrdinalIgnoreCase) &&
+                   MentionsDictionary(safePath, File.ReadAllText(safePath), subscription.DictionaryName);
+        }))
             throw new InvalidDataException("词库仍被方案或其他词典引用，请先停用或移除原有引用。");
         var changes = new List<ConfigChange> { Change(Index(id), null) };
-        if (File.Exists(Installed(id))) { RequireOwned(subscription); changes.Add(Change(Installed(id), null)); }
+        if (File.Exists(installedPath)) { RequireOwned(subscription); changes.Add(Change(installedPath, null)); }
         return new(changes);
     }
 
@@ -187,7 +255,17 @@ public sealed class DictionarySubscriptions
         var patch = RimeSettings.ReadNode(RimeSettings.Parse(File.Exists(file) ? File.ReadAllText(file) : ""), "patch");
         return RimeSettings.ReadNode(patch!, "translator/packs/+") is YamlSequenceNode list && list.Children.OfType<YamlScalarNode>().Any(n => n.Value == "sub_" + id);
     }
-    public ConfigurationPlan PreviewEnable(string id, string schema, bool enabled)
+
+    public DictionaryCompatibilityReport AnalyzeCompatibility(string id, string schema)
+    {
+        RimeSettings.ValidateSchemaId(schema);
+        var subscription = Read(id);
+        var dictionary = Current(subscription);
+        var allowed = CollectAllowedSyllables(schema, dictionary.Codes);
+        return BuildReport(schema, dictionary, allowed);
+    }
+
+    public ConfigurationPlan PreviewEnable(string id, string schema, bool enabled, bool allowSkipIncompatible = false)
     {
         RimeSettings.ValidateSchemaId(schema); var subscription = Read(id);
         string custom = Safe(schema + ".custom.yaml"); string before = File.Exists(custom) ? File.ReadAllText(custom) : "";
@@ -204,9 +282,17 @@ public sealed class DictionarySubscriptions
         if (enabled)
         {
             var dictionary = Current(subscription);
-            RequireCompatible(schema, dictionary);
+            var targetSchemas = EnabledSchemas(id).Append(schema).Distinct(StringComparer.Ordinal).ToList();
+            bool allowSkip = allowSkipIncompatible || subscription.SkipIncompatible;
+            var (rendered, skipped) = RenderForSchemas(subscription.DictionaryName, dictionary, targetSchemas, allowSkip);
             if (File.Exists(Installed(id))) RequireOwned(subscription);
-            changes.Add(Change(Installed(id), dictionary.Render(subscription.DictionaryName)));
+            changes.Add(Change(Installed(id), rendered));
+            if (skipped > 0 || subscription.SkipIncompatible || !string.IsNullOrEmpty(subscription.InstalledHash))
+            {
+                subscription.SkipIncompatible = skipped > 0;
+                subscription.InstalledHash = skipped > 0 ? Hash(rendered) : "";
+                changes.Add(Change(Index(id), Json(subscription)));
+            }
             if (!current.Children.OfType<YamlScalarNode>().Any(n => n.Value == subscription.DictionaryName)) current.Add(subscription.DictionaryName);
         }
         else foreach (var entry in current.Children.OfType<YamlScalarNode>().Where(n => n.Value == subscription.DictionaryName).ToList()) current.Children.Remove(entry);
@@ -215,17 +301,69 @@ public sealed class DictionarySubscriptions
         changes.Add(new(custom, before, writer.ToString()));
         return new(changes.Where(c => c.Before != c.After).ToList());
     }
-    void RequireCompatible(string schema, DictionaryText incoming)
+
+    (string Rendered, int Skipped) RenderForSchemas(string dictionaryName, DictionaryText incoming, IReadOnlyList<string> schemas, bool allowSkip)
+    {
+        if (schemas.Count == 0) return (incoming.Render(dictionaryName), 0);
+        HashSet<string>? commonAllowed = null;
+        foreach (string schema in schemas)
+        {
+            var allowed = CollectAllowedSyllables(schema, incoming.Codes);
+            var report = BuildReport(schema, incoming, allowed);
+            if (!report.IsFullyCompatible && (!allowSkip || !report.CanSkipIncompatible))
+                throw new InvalidDataException($"有 {report.MissingSyllables.Count} 种编码不在主词典音节表中（例如 {string.Join("、", report.MissingSyllables.Take(5))}）；请选匹配的带调／无调版本或先用万象工具转换，不会猜测读音。");
+            if (commonAllowed == null) commonAllowed = new HashSet<string>(allowed, StringComparer.Ordinal);
+            else commonAllowed.IntersectWith(allowed);
+        }
+        string rendered = incoming.RenderFiltered(dictionaryName, commonAllowed!, out int kept, out int skipped);
+        if (kept <= 0 || (long)kept * 10 < (long)incoming.Entries * 9)
+            throw new InvalidDataException("词库与已启用方案集合的兼容词条不足 90%，不能自动过滤挂载。");
+        return skipped == 0 ? (incoming.Render(dictionaryName), 0) : (rendered, skipped);
+    }
+
+    static DictionaryCompatibilityReport BuildReport(string schema, DictionaryText incoming, IReadOnlySet<string> allowed)
+    {
+        if (allowed.Count == incoming.Codes.Count)
+            return new(schema, incoming.Entries, incoming.Entries, 0, [], []);
+        int compatible = 0, incompatible = 0;
+        var missingCounts = new Dictionary<string, int>(StringComparer.Ordinal);
+        var samples = new List<DictionaryCompatibilitySample>(10);
+        foreach (var entry in incoming.EntriesList)
+        {
+            List<string>? bad = null;
+            foreach (string s in entry.Syllables)
+            {
+                if (!allowed.Contains(s))
+                {
+                    bad ??= [];
+                    if (!bad.Contains(s)) bad.Add(s);
+                    missingCounts[s] = missingCounts.GetValueOrDefault(s) + 1;
+                }
+            }
+            if (bad == null) compatible++;
+            else
+            {
+                incompatible++;
+                if (samples.Count < 10) samples.Add(new(entry.Word, string.Join(' ', entry.Syllables), bad));
+            }
+        }
+        var missingOrdered = missingCounts.OrderByDescending(kv => kv.Value).ThenBy(kv => kv.Key, StringComparer.Ordinal).Select(kv => kv.Key).ToList();
+        return new(schema, incoming.Entries, compatible, incompatible, missingOrdered, samples);
+    }
+
+    HashSet<string> CollectAllowedSyllables(string schema, IReadOnlySet<string> candidateCodes)
     {
         var effective = new RimeSettings(Root).EffectiveSchema(schema);
         string custom = Safe(schema + ".custom.yaml");
         var patch = RimeSettings.ReadNode(RimeSettings.Parse(File.Exists(custom) ? File.ReadAllText(custom) : ""), "patch");
         var translators = RimeSettings.ReadNode(effective, "engine/translators") as YamlSequenceNode;
-        if (translators == null || !translators.Children.OfType<YamlScalarNode>().Any(n => n.Value == "script_translator"))
+        if (translators == null || !translators.Children.OfType<YamlScalarNode>().Any(n =>
+                n.Value == "script_translator" || (n.Value != null && n.Value.StartsWith("script_translator@", StringComparison.Ordinal))))
             throw new InvalidDataException("当前页只适配主 script_translator；其他翻译器可下载或导出词库，暂不自动挂载。");
         string? main = ((RimeSettings.ReadNode(patch!, "translator/dictionary") ?? RimeSettings.ReadNode(effective, "translator/dictionary")) as YamlScalarNode)?.Value;
         if (string.IsNullOrWhiteSpace(main)) throw new InvalidDataException("未找到方案主词典，不能自动启用。");
-        var needed = new HashSet<string>(incoming.Codes, StringComparer.Ordinal);
+        var needed = new HashSet<string>(candidateCodes, StringComparer.Ordinal);
+        var allowed = new HashSet<string>(StringComparer.Ordinal);
         var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase); long total = 0;
         void Visit(string dictionary)
         {
@@ -249,17 +387,23 @@ public sealed class DictionarySubscriptions
             {
                 if (line.StartsWith('#')) continue;
                 var fields = line.Split('\t');
-                if (fields.Length > codeColumn) foreach (string code in fields[codeColumn].Split(' ', StringSplitOptions.RemoveEmptyEntries)) needed.Remove(code);
+                if (fields.Length > codeColumn)
+                {
+                    foreach (string code in fields[codeColumn].Split(' ', StringSplitOptions.RemoveEmptyEntries))
+                        if (needed.Remove(code)) allowed.Add(code);
+                }
             }
             if (RimeSettings.ReadNode(info, "import_tables") is YamlSequenceNode tables)
                 foreach (var table in tables.Children.OfType<YamlScalarNode>()) if (table.Value != null) Visit(table.Value);
         }
         Visit(main);
-        if (needed.Count != 0) throw new InvalidDataException($"有 {needed.Count} 种编码不在主词典音节表中（例如 {string.Join("、", needed.Take(5))}）；请选匹配的带调／无调版本或先用万象工具转换，不会猜测读音。");
+        return allowed;
     }
 }
 
-internal sealed record DictionaryText(string Text, string Version, int Entries, HashSet<string> Codes, string Body)
+internal sealed record DictionaryEntry(string Word, string[] Syllables, string Weight);
+
+internal sealed record DictionaryText(string Text, string Version, int Entries, HashSet<string> Codes, string Body, IReadOnlyList<DictionaryEntry> EntriesList)
 {
     public static int CodeColumn(YamlMappingNode header)
     {
@@ -290,12 +434,13 @@ internal sealed record DictionaryText(string Text, string Version, int Entries, 
         if (RimeSettings.ReadNode(header, "columns") is YamlSequenceNode columns)
         {
             var names = columns.Children.OfType<YamlScalarNode>().Select(c => c.Value).ToList();
-            if (names.Any(n => n is not ("text" or "code" or "weight"))) throw new InvalidDataException("首版只支持 text、code、weight 列。");
+            if (names.Any(n => n is not ("text" or "code" or "weight" or "stem"))) throw new InvalidDataException("只支持 text、code、weight、stem 列。");
             textColumn = names.IndexOf("text"); weightColumn = names.IndexOf("weight");
         }
         string version = (RimeSettings.ReadNode(header, "version") as YamlScalarNode)?.Value ?? "未标注";
         if (version.Length > 100) throw new InvalidDataException("词库版本过长。");
         int entries = 0; var codes = new HashSet<string>(StringComparer.Ordinal); var body = new StringBuilder();
+        var entriesList = new List<DictionaryEntry>();
         while ((line = reader.ReadLine()) != null)
         {
             if (string.IsNullOrWhiteSpace(line) || line.StartsWith('#')) continue;
@@ -303,15 +448,33 @@ internal sealed record DictionaryText(string Text, string Version, int Entries, 
             var fields = line.Split('\t');
             if (fields.Length <= Math.Max(codeColumn, textColumn) || string.IsNullOrWhiteSpace(fields[textColumn]) || string.IsNullOrWhiteSpace(fields[codeColumn])) throw new InvalidDataException("词条缺少文字或编码；两列须用 Tab 分隔。");
             var syllables = fields[codeColumn].Split(' ', StringSplitOptions.RemoveEmptyEntries);
-            if (syllables.Any(s => s.Length > 64 || s.Any(c => !char.IsLetterOrDigit(c) && c is not (';' or '_' or '\'')))) throw new InvalidDataException("词条编码不受支持。");
+            if (syllables.Any(s => s.Length > 64 || s.Any(c => !char.IsLetterOrDigit(c) && c is not (';' or '_' or '\'' or '-')))) throw new InvalidDataException("词条编码不受支持。");
             foreach (string syllable in syllables) codes.Add(syllable);
-            string weight = weightColumn >= 0 && fields.Length > weightColumn ? fields[weightColumn] : "100";
+            string weight = weightColumn >= 0 && fields.Length > weightColumn && !string.IsNullOrWhiteSpace(fields[weightColumn]) ? fields[weightColumn] : "100";
             if (!double.TryParse(weight, NumberStyles.Float, CultureInfo.InvariantCulture, out double number) || !double.IsFinite(number) || number < 0) throw new InvalidDataException("词频须为非负数字。");
             body.Append(fields[textColumn]).Append('\t').AppendJoin(' ', syllables).Append('\t').Append(weight).Append('\n');
+            entriesList.Add(new(fields[textColumn], syllables, weight));
             if (++entries > 500000 || codes.Count > 100000) throw new InvalidDataException("词条或编码数量超过限制。");
         }
         if (entries == 0) throw new InvalidDataException("词库没有有效词条。");
-        return new(text, version, entries, codes, body.ToString());
+        return new(text, version, entries, codes, body.ToString(), entriesList);
     }
     public string Render(string name) => $"# Managed by Rime Settings Center; keep personal words in a separate dictionary.\n---\nname: {name}\nversion: {JsonSerializer.Serialize(Version)}\nsort: by_weight\ncolumns: [text, code, weight]\n...\n{Body}";
+    public string RenderFiltered(string name, IReadOnlySet<string> allowedSyllables, out int keptCount, out int skippedCount)
+    {
+        keptCount = 0;
+        skippedCount = 0;
+        var filtered = new StringBuilder();
+        foreach (var entry in EntriesList)
+        {
+            bool ok = true;
+            foreach (string s in entry.Syllables)
+                if (!allowedSyllables.Contains(s)) { ok = false; break; }
+            if (!ok) { skippedCount++; continue; }
+            keptCount++;
+            filtered.Append(entry.Word).Append('\t').AppendJoin(' ', entry.Syllables).Append('\t').Append(entry.Weight).Append('\n');
+        }
+        if (skippedCount == 0) return Render(name);
+        return $"# Managed by Rime Settings Center; keep personal words in a separate dictionary.\n# Filtered incompatible entries: {skippedCount} / {Entries} skipped after user review (never guessed readings).\n---\nname: {name}\nversion: {JsonSerializer.Serialize(Version)}\nsort: by_weight\ncolumns: [text, code, weight]\n...\n{filtered}";
+    }
 }
