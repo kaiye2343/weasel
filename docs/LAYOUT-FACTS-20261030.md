@@ -39,3 +39,23 @@ node tools/native-layout-facts.cjs <原生报告.json> <新的比较报告.json>
 初次缺少依赖按既有锁文件还原成功；Node 语法检查通过。真正运行在 headless Edge 启动处失败，详见[独立问题单](issues/2026-10-30-headless-font-browser-startup.md)，按 AGENTS 停止该路径，浏览器内逻辑未执行，不用本机失败或别的 CI 浏览器通过代替本轮字体对照。
 
 后续须高级模型核对浏览器环境；原生真实字形／行 baseline 若需扩展，应另作只读事实接口设计，保留候选命中与编辑器选择的不同职责。跨屏及桌面视觉仍由用户验收。本轮不为追求“逐像素一致”修改字体、留白或容差。
+
+## 2026-12-05 闭环更新（Canvas 对照实测通过与基线事实扩展）
+
+1. **浏览器启动与路由误判修复**：
+   - 核实 10-30 失败根因为 Codex MSIX 虚拟化沙箱（`AC/Temp`）下系统 Edge 命名管道 `0x6D` 错误，而非脚本设计问题；同时修复 `tools/compare-canvas-font-facts.cjs` 对 `about:blank` 内部导航误计违规请求的问题（仅放行 `^about:`，其余外部协议一律阻断并计入违规 `networkRequests`）。
+2. **本机 x64 原生事实 vs Headless 浏览器 Canvas 实测结果**：
+   - 输入：`.tools/pr06-layout-6f133049ce244363893b575255acbd58/native-x64.json`（SHA256 `94f7e341cf2ecbe8b29d8f6072024bcd7bdd169e09fb7f83c1dedf28d4b6cead`）；
+   - 环境：Windows `10.0.26200`、Node `v24.22.1`、Headless Chromium/Edge `158.0.4370.45`，无痕临时上下文，`networkRequests = 0`，`document.fonts.check('16px "Microsoft YaHei UI"') == true`；
+   - 输出：`.tools/pr06-layout-6f133049ce244363893b575255acbd58/canvas-font-comparison-20261205.json`：
+
+| DPI | 样本数（12pt 候选 + 10pt 注音） | `minDeltaPx` | `maxDeltaPx` | `maxAbsoluteDeltaPx` |
+|---:|---:|---:|---:|---:|
+| 96 | 20 | 0 | 0 | 0 |
+| 144 | 20 | 0 | 0 | 0 |
+| 192 | 20 | -1 | 0 | 1 |
+
+   - 结论：在同安装 `Microsoft YaHei UI` 的 Windows 环境下，网页设计器 Canvas `Math.ceil(measureText(text).width * dpi / 96)` 与原生 DirectWrite 文字框宽度在 96/144 DPI 下完全一致（`0 px`），在 192 DPI 下最大仅差 `1 px`（源于 ClearType 亚像素取整差异）；不设伪造的 `0 px` 硬门槛，保留只读事实归档。
+3. **DirectWrite 行基线只读导出与 CI 集成**：
+   - `tests/native_layout_facts.h` 新增只读 `DWRITE_LINE_METRICS::baseline` 字段（`textBaselineOffsetPx` / `commentBaselineOffsetPx`），`tools/compare-canvas-font-facts.cjs` 同步采集 `fontBoundingBoxAscent` 并在新原生报告存在基线字段时输出 `baselineDeltaPx`（兼容旧报告自动标为 `unavailable`）；
+   - `tools/test-native-layout-facts.ps1` 已串联 `compare-canvas-font-facts.cjs`，每次 CI 自动产出并归档 `output/archives/canvas-native-font-facts-x64.json`。

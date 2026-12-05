@@ -1,6 +1,6 @@
 # PR 06：设计器与原生布局及字体对照
 
-状态：原生 24 组固定布局＋24 组 DirectWrite 事实已通过；Canvas 浏览器对照受阻根因已查明待闭环｜优先级：P2｜依赖：无
+状态：已完成（本机 Canvas 对照实测通过并接入 CI 归档）｜优先级：P2｜依赖：无
 
 ## 目标
 
@@ -42,6 +42,12 @@
 - 在非包隔离环境及 CI Windows runner 上成功生成 `font-comparison.json`，外部网络请求数为 0，覆盖全部样本与三个 DPI（96/144/192）。
 - 原有 62 项设计器逻辑测试、32 项浏览器回归与双架构 24/24 原生布局及鼠标命中事实测试全部通过。
 - 实事求是报告 DirectWrite 与 Canvas 的测量差异，不宣称逐像素完全等同。
+
+## 实施结果（2026-12-05）
+
+1. 修复 `tools/compare-canvas-font-facts.cjs` 路由拦截（仅允许 `^about:` 内部空白页，阻断并统计一切外部请求），兼容采集 Canvas `fontBoundingBoxAscent` 与原生 `DWRITE_LINE_METRICS::baseline`（`tests/native_layout_facts.h` 新增 `textBaselineOffsetPx` / `commentBaselineOffsetPx`）。
+2. 在标准非 MSIX Windows 环境对 `.165` 原生 `native-x64.json` 实测生成 `canvas-font-comparison-20261205.json`：`networkRequests = 0`，96/144/192 DPI 各 20 样本，96 与 144 DPI 宽度偏差 `0 px`，192 DPI 宽度偏差 `[-1, 0] px`（`maxAbsoluteDeltaPx = 1`）。详见 [LAYOUT-FACTS-20261030.md](../LAYOUT-FACTS-20261030.md)。
+3. 已将 `compare-canvas-font-facts.cjs` 接入 `tools/test-native-layout-facts.ps1` 自动生成并归档 `output/archives/canvas-native-font-facts-x64.json`。
 
 ---
 

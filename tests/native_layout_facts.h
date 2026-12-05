@@ -126,9 +126,25 @@ inline bool Run(const std::filesystem::path& inputPath,
           if (!hit.PtInRect(CPoint(hit.left, hit.top)) ||
               hit.PtInRect(CPoint(hit.right, hit.top)) ||
               hit.PtInRect(CPoint(hit.left, hit.bottom))) throw std::runtime_error("Native half-open contract failed");
-          cells.push_back(json::object{{"layout", Rect(candidate)}, {"label", Rect(label)},
+          json::object cellObj{{"layout", Rect(candidate)}, {"label", Rect(label)},
             {"text", Rect(text)}, {"comment", Rect(comment)}, {"textBottom", text.bottom},
-            {"draw", Rect(draw)}, {"hit", Rect(hit)}, {"windowHit", Rect(windowHit)}});
+            {"draw", Rect(draw)}, {"hit", Rect(hit)}, {"windowHit", Rect(windowHit)}};
+          if (!fixed) {
+            auto measureBaseline = [&](const std::wstring& str, IDWriteTextFormat1* fmt) -> double {
+              if (str.empty() || !fmt) return 0.0;
+              if (FAILED(resources->CreateTextLayout(str, static_cast<int>(str.size()), fmt, 4096.0f, 4096.0f)) ||
+                  !resources->pTextLayout) return 0.0;
+              DWRITE_LINE_METRICS lm{};
+              UINT32 lineCount = 0;
+              if (FAILED(resources->pTextLayout->GetLineMetrics(&lm, 1, &lineCount)) || lineCount == 0) return 0.0;
+              return static_cast<double>(lm.baseline);
+            };
+            cellObj["textBaselineOffsetPx"] = measureBaseline(context.cinfo.candies[static_cast<size_t>(i)].str, resources->pTextFormat.Get());
+            if (comment.Width() > 0) {
+              cellObj["commentBaselineOffsetPx"] = measureBaseline(context.cinfo.comments[static_cast<size_t>(i)].str, resources->pCommentTextFormat.Get());
+            }
+          }
+          cells.push_back(std::move(cellObj));
         }
         for (const auto& separator : layout->annotation_separators) separators.push_back(Rect(separator));
         json::object row{{"id", item.at("id")}, {"dpi", dpi},

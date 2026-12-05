@@ -15,14 +15,21 @@ async function main() {
     for (const dpi of native.input.dpi) {
       const context = await browser.newContext({deviceScaleFactor: dpi / 96});
       try {
-        await context.route("**/*", route => { requests++; return route.abort(); });
+        await context.route("**/*", route => {
+          const url = route.request().url();
+          if (/^about:/i.test(url)) return route.continue();
+          requests++;
+          return route.abort();
+        });
         const page = await context.newPage();
         const samples = [];
         for (const item of native.cases.filter(c => c.measurement === "directwrite" && c.dpi === dpi)) {
           const source = native.input.cases.find(c => c.id === item.id);
           item.cells.forEach((cell, index) => {
-            samples.push({id: item.id, index, role: "candidate", text: source.candidates[index].text, pt: 12, rect: cell.text});
-            if (source.candidates[index].comment && cell.comment[2] > cell.comment[0]) samples.push({id: item.id, index, role: "comment", text: source.candidates[index].comment, pt: 10, rect: cell.comment});
+            samples.push({id: item.id, index, role: "candidate", text: source.candidates[index].text, pt: 12, rect: cell.text,
+              ...(typeof cell.textBaselineOffsetPx === "number" ? {nativeBaselineOffsetPx: cell.textBaselineOffsetPx} : {})});
+            if (source.candidates[index].comment && cell.comment[2] > cell.comment[0]) samples.push({id: item.id, index, role: "comment", text: source.candidates[index].comment, pt: 10, rect: cell.comment,
+              ...(typeof cell.commentBaselineOffsetPx === "number" ? {nativeBaselineOffsetPx: cell.commentBaselineOffsetPx} : {})});
           });
         }
         const facts = await page.evaluate(async samples => {
@@ -31,13 +38,17 @@ async function main() {
           return {fontCheck: document.fonts.check('16px "Microsoft YaHei UI"'), samples: samples.map(sample => {
             drawing.font = `${sample.pt * 96 / 72}px "Microsoft YaHei UI"`;
             const m = drawing.measureText(sample.text);
-            return {...sample, widthDip: m.width, inkAscentDip: m.actualBoundingBoxAscent, inkDescentDip: m.actualBoundingBoxDescent};
+            return {...sample, widthDip: m.width, inkAscentDip: m.actualBoundingBoxAscent, inkDescentDip: m.actualBoundingBoxDescent,
+              ...(typeof m.fontBoundingBoxAscent === "number" ? {fontAscentDip: m.fontBoundingBoxAscent} : {})};
           })};
         }, samples);
         fontChecks.push({dpi, canvasFontCheck: facts.fontCheck, note: "font check is not proof of the resolved native or fallback face"});
         for (const sample of facts.samples) {
           const width = sample.rect[2] - sample.rect[0], physical = Math.ceil(sample.widthDip * dpi / 96);
-          rows.push({...sample, dpi, nativeRectWidthPx: width, canvasCeilWidthPx: physical, deltaPx: physical - width});
+          const baselineFields = typeof sample.nativeBaselineOffsetPx === "number" && typeof sample.fontAscentDip === "number"
+            ? {canvasFontAscentPx: sample.fontAscentDip * dpi / 96, baselineDeltaPx: sample.fontAscentDip * dpi / 96 - sample.nativeBaselineOffsetPx}
+            : {};
+          rows.push({...sample, dpi, nativeRectWidthPx: width, canvasCeilWidthPx: physical, deltaPx: physical - width, ...baselineFields});
         }
       } finally { await context.close(); }
     }
@@ -46,9 +57,10 @@ async function main() {
       const values = rows.filter(r => r.dpi === dpi).map(r => r.deltaPx);
       return {dpi, samples: values.length, minDeltaPx: Math.min(...values), maxDeltaPx: Math.max(...values), maxAbsoluteDeltaPx: Math.max(...values.map(Math.abs))};
     });
+    const hasNativeBaseline = rows.some(r => typeof r.nativeBaselineOffsetPx === "number");
     const report = {schemaVersion: 1, scope: "canvas-native-font-facts", inputSha256: crypto.createHash("sha256").update(bytes).digest("hex"),
       browserVersion: browser.version(), node: process.version, platform: os.platform(), release: os.release(), requestedFont: native.font,
-      nativeGlyphBaseline: "unavailable: native textBottom is a rectangle boundary, not a font baseline", resolvedFontFace: "not verified", networkRequests: requests,
+      nativeGlyphBaseline: hasNativeBaseline ? "measured via DWRITE_LINE_METRICS::baseline" : "unavailable: native textBottom is a rectangle boundary, not a font baseline", resolvedFontFace: "not verified", networkRequests: requests,
       note: "Canvas width * dpi/96 is rounded upward and compared with native text rectangle width; native extent may include overhang or rounding. Differences are facts, not a pixel-equivalence assertion.", fontChecks, groups, rows};
     fs.writeFileSync(output, JSON.stringify(report, null, 2) + "\n");
     console.log(JSON.stringify({groups, browserVersion: report.browserVersion, nativeGlyphBaseline: report.nativeGlyphBaseline}));
