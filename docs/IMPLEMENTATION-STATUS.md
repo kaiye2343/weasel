@@ -2,6 +2,18 @@
 
 当前版本与问题状态统一见 [最新可靠性基线（.183 及代码审查更新）](RELIABILITY-BASELINE-20261103.md)（历史快照见 [2026-10-30 基线](RELIABILITY-BASELINE-20261030.md)），含版本差异、证据、静态代码审查新发现和用户桌面验收表。最新已授权安装版本为 `.183`（`dae2c79`），实机反馈仍存在底部艺术字遮挡与长串输入卡顿。
 
+## 2026-12-05 PR 01–09 分项修复与本地隔离回归
+
+- 按用户确认的分工与原子提交要求，依次完成并独立提交：
+  - `d8b6ae6`：刷新 `.183` 可靠性基线（[RELIABILITY-BASELINE-20261103.md](RELIABILITY-BASELINE-20261103.md)）并扩充 PR 01–09 实施计划；
+  - `03dce9d`（PR 07）：新增 `WorkspaceStatusTracker` 解耦按资料根待部署状态与显示偏好状态，修复设置中心状态覆盖与重开丢失；
+  - `399be42`（PR 09）：新增 `DefaultComposingSpan` 窄锚点横向跨度保护、TSF 单行组合串横向矩形获取及 `SkinAssetPublisher::PublishPlacementSnapshot` 容器只读定位快照发布；
+  - `3491787`（PR 02）：修复 `LongInputBaseline` 在 `librime 1.13.1` 下的 `CP_ACP` 目录校验与进程级环境沙箱，跑通并记录 15 组 / 90 轮 x64 纯核心基线（[LONG-INPUT-BASELINE-20261030.md](LONG-INPUT-BASELINE-20261030.md)）；
+  - `c7e8266`（PR 03 / PR 08）：消除 `_UpdateSkinGeometry` 对 SHA256 发布资产与热输入帧的每键 `last_write_time` 查询，改为行主序 `boxBlurT_4_RowMajor` 与连续缓冲（`RenderHash` 逐像素不变），保留变宽底图适度容量，并正式维持 GDI 默认渲染后端（[RENDERER-EVALUATION.md](RENDERER-EVALUATION.md)）；
+  - `498e018`（PR 04 / PR 05）：完成 `moe.dict.yaml` 与万象字表实测分类报告（[DICTIONARY-COMPATIBILITY-20261205.md](DICTIONARY-COMPATIBILITY-20261205.md)），修复 `sub_moe`/`sub_moe_plain` 移除前缀碰撞，支持 `script_translator@*`、`stem` 列与 `>=90%` 高兼容词库经审阅跳过不兼容词条；
+  - `ea12981`（PR 06）：修复 `compare-canvas-font-facts.cjs` 内部 `about:` 路由误计，完成本机 96/144/192 DPI Canvas vs DirectWrite 零网络请求实测并串联 `test-native-layout-facts.ps1`（[LAYOUT-FACTS-20261030.md](LAYOUT-FACTS-20261030.md)）。
+- 本地隔离验证全部通过：**204 项** `Shorekeeper.Tests`、**7 项** `LongInputBaseline --self-test`、**62 项**设计器逻辑单测、**32 项**无头浏览器回归、**10 项**原生诊断解析单测及共享锚点契约测试。本机没有 MSVC 编译器，原生 C++ 双架构编译与历史负控制待 GitHub Actions `commit-ci.yml` 执行；未修改 `%APPDATA%\Rime`、日常 `RimeData` 或已安装程序，保留用户既有未提交文件不变。
+
 ## .183 缺省装饰避让安装与实机反馈（2026-10-31 ～ 2026-11-03）
 
 - 守岸人示例包升至 `1.0.1`（`45b5329`、`99ea94c`），收敛文字区留白与候选间距并保留底部艺术字空间；`d20cfe2`～`dae2c79` 实现图片装饰缺省 `auto` 避让、无装饰保持 `native`。
