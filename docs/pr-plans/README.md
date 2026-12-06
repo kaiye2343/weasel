@@ -16,6 +16,18 @@
 | **P2** | [06 设计器与原生布局及字体对照](06-layout-comparison.md) | 已完成 | `ea12981` | 修正 `compare-canvas-font-facts.cjs` 路由误判，本机实测三 DPI 零网络请求对照（96/144 DPI 偏差 `0 px`，192 DPI `[-1,0] px`）并接入 CI |
 | **P3** | [08 渲染后端决策验证](08-renderer-evaluation.md) | 已完成裁定 | `c7e8266` | 结合 PR 02/03 结论正式维持优化后 GDI `UpdateLayeredWindow` + DirectWrite 默认，封存实验性 DComp 迁移且不开放实验开关 |
 
+## 第二阶段全仓审查与体验升级路线图（PR 10–16，2026-12-06）
+
+| 优先级 | 计划 | 当前状态 | 对应提交 | 关键目标与边界 |
+| --- | --- | --- | --- | --- |
+| **P0** | [10 安装器安全加固与上游语言列表保护](10-installer-and-profile-safety.md) | 待实施 | - | 阻断空 `WeaselRoot` 删根漏洞、补全路径引号、等待旧服务退出、非提升拉起服务、合入上游语言档案顺序保护 |
+| **P0/P1** | [11 IPC 安全、宿主零污染与服务端并发加固](11-ipc-security-and-server-concurrency.md) | 待实施 | - | 收紧命名管道 DACL、移除宿主 `setlocale`/`ExitProcess`、修复服务端生命周期/锁/模态框死锁与 `label_format` 安全格式化 |
+| **P0/P1** | [12 TSF/IME 防丢字、COM 生命周期与渲染安全](12-tsf-ui-safety-and-upstream-sync.md) | 待实施 | - | 修复同步 `TfEditCookie` 丢字、COM 引用循环与野指针、`GdiplusBlur` 越界、`z<0` 图层顺序，语义同步上游至 `78ca35b` |
+| **P1** | [13 诊断体系重构与 C1c 有界性能采样](13-diagnostics-and-bounded-sampling.md) | 待实施 | - | 修复 `InstalledRunner()` 路径、未知参数防误重启、`LogLevel` 门控关停热路径写盘、补齐自检与 30 秒无正文采样 |
+| **P1** | [14 切出微顿与 10 字变宽 9-Slice 性能优化](14-switch-in-and-width-growth-latency.md) | 待实施 | - | 服务端缓存已发布皮肤 `UIStyle` 快照、跨销毁保留不可变位图、缓存语言栏图标、圆角阴影九宫格模板消除逐键全图模糊 |
+| **P0/P1** | [15 托管核心库与离线网页设计器契约对齐](15-core-contracts-and-designer-alignment.md) | 待实施 | - | 尾随斜杠归一化、空 YAML 与嵌套补丁兼容、词库/多词短语/WebDAV/精确打包修复、对齐设计器默认值与 `skin` 密度 |
+| **P0/P1** | [16 设置中心 Windows 11 Fluent 2 视觉与交互重构](16-settings-fluent2-refactor.md) | 待实施 | - | `.NET 10` 内置 `ThemeMode="System"`（浅/深色 + 强调色 + Win11 Mica）、横向设置行、4 组导航、独立显示页、表格短语、行级 Diff、可视化诊断页 |
+
 ## 推荐推进顺序
 
 ```text
