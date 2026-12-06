@@ -105,60 +105,71 @@ function properties(){
  field(sec,"显示分隔线",line.enabled,x=>line.enabled=x,{type:"checkbox"});field(sec,"两端渐隐",line.fadeEnds,x=>line.fadeEnds=x,{type:"checkbox"});field(sec,"粗细",line.thickness,x=>line.thickness=x,{min:1,max:4});color(sec,"分隔线","color",line);
  info(sec,"仅在实际有注音时显示。整页没有注音时自动收起，部分缺失注音不影响候选基线。");
 }
-function rounded(x,y,w,h,r){ctx.beginPath();ctx.roundRect(x,y,w,h,Math.min(r,w/2,h/2));}
-function nineSlice(image,w,h,slice){
+function rounded(targetCtx,x,y,w,h,r){targetCtx.beginPath();targetCtx.roundRect(x,y,w,h,Math.min(r,w/2,h/2));}
+function nineSlice(targetCtx,image,w,h,slice){
  const [l,t,r,b]=slice,iw=image.width,ih=image.height;
  // Corners fit when content is smaller than source borders.
  const factor=Math.min(1,w/Math.max(1,l+r),h/Math.max(1,t+b)),dl=l*factor,dr=r*factor,dt=t*factor,db=b*factor;
  const sx=[0,l,iw-r,iw],sy=[0,t,ih-b,ih],dx=[0,dl,w-dr,w],dy=[0,dt,h-db,h];
- for(let y=0;y<3;y++)for(let x=0;x<3;x++)if(sx[x+1]>sx[x]&&sy[y+1]>sy[y]&&dx[x+1]>dx[x]&&dy[y+1]>dy[y])ctx.drawImage(image.image,sx[x],sy[y],sx[x+1]-sx[x],sy[y+1]-sy[y],dx[x],dy[y],dx[x+1]-dx[x],dy[y+1]-dy[y]);
+ for(let y=0;y<3;y++)for(let x=0;x<3;x++)if(sx[x+1]>sx[x]&&sy[y+1]>sy[y]&&dx[x+1]>dx[x]&&dy[y+1]>dy[y])targetCtx.drawImage(image.image,sx[x],sy[y],sx[x+1]-sx[x],sy[y+1]-sy[y],dx[x],dy[y],dx[x+1]-dx[x],dy[y+1]-dy[y]);
 }
-function draw(clean=false,packagePreview=false){
+function hasAssetIgnoreCase(map,target){const lower=target.toLowerCase();for(const k of map.keys())if(k.toLowerCase()===lower)return true;return false;}
+function renderToCanvas(targetCanvas,targetCtx,clean=false,packagePreview=false,updateLive=false){
  const profile=!packagePreview&&$("display-preview").value==="user"?displayPreferences:null;
- $("preview-source").textContent=$("display-preview").value==="skin"?"参数来源：皮肤原始参数":"偏好来源："+(displayPreferencesSource?"已导入："+displayPreferencesSource:"内置默认值");
+ if(updateLive)$("preview-source").textContent=$("display-preview").value==="skin"?"参数来源：皮肤原始参数":"偏好来源："+(displayPreferencesSource?"已导入："+displayPreferencesSource:"内置默认值");
  const s=G.effective(P.style(current().style),profile);const candidates=samples[packagePreview?"short":$("sample").value].map(([text,comment])=>({text,comment}));
  const annotated=(packagePreview||mode==="annotated")&&manifest.annotationSupport!=="none";
  const fontFace='"'+s.fontFace.replace(/["\\]/g,"")+'", sans-serif';
- const measure=(text,size)=>{ctx.font=size+"px "+fontFace;const m=ctx.measureText(text);return {width:Math.ceil(m.width),height:Math.ceil((m.fontBoundingBoxAscent||size)+(m.fontBoundingBoxDescent||0))};};
- geometry=G.layout(s,current().layers,candidates,annotated,measure,profile||{});
- const g=geometry,space=28,requested=packagePreview?1:Number($("zoom").value),available=$("stage").getBoundingClientRect();
+ const measure=(text,size)=>{targetCtx.font=size+"px "+fontFace;const m=targetCtx.measureText(text);return {width:Math.ceil(m.width),height:Math.ceil((m.fontBoundingBoxAscent||size)+(m.fontBoundingBoxDescent||0))};};
+ const g=G.layout(s,current().layers,candidates,annotated,measure,profile||{density:"skin"});
+ if(updateLive)geometry=g;
+ const space=28,requested=packagePreview?1:Number($("zoom").value),available=$("stage").getBoundingClientRect();
  const scale=clean?Math.min(1,2048/(g.right-g.left+space*2),2048/(g.bottom-g.top+space*2)):Math.min(requested,(available.width-32)/(g.right-g.left+space*2),(available.height-100)/(g.bottom-g.top+space*2));
  const ratio=clean?1:window.devicePixelRatio||1,w=Math.ceil((g.right-g.left+space*2)*scale),h=Math.ceil((g.bottom-g.top+space*2)*scale);
- canvas.width=Math.max(1,Math.round(w*ratio));canvas.height=Math.max(1,Math.round(h*ratio));canvas.style.width=w+"px";canvas.style.height=h+"px";
- ctx.setTransform(scale*ratio,0,0,scale*ratio,(space-g.left)*scale*ratio,(space-g.top)*scale*ratio);
- view={scale,x:space-g.left,y:space-g.top};ctx.imageSmoothingEnabled=true;ctx.imageSmoothingQuality="high";
- ctx.shadowColor=cssColor(s.shadowColor);ctx.shadowBlur=s.shadowRadius;ctx.shadowOffsetY=2;
- rounded(0,0,g.width,g.height,s.cornerRadius);ctx.fillStyle=cssColor(s.backgroundColor);ctx.fill();ctx.shadowBlur=0;ctx.shadowOffsetY=0;
- if(s.frame&&images.has(s.frame.path)){ctx.save();rounded(0,0,g.width,g.height,s.cornerRadius);ctx.clip();nineSlice(images.get(s.frame.path),g.width,g.height,s.frame.slice);ctx.restore();}
- if(s.borderStyle!=="none"&&s.borderWidth){ctx.strokeStyle=cssColor(s.borderColor);ctx.lineWidth=s.borderWidth;ctx.setLineDash(s.borderStyle==="dash"?[4,3]:[]);const inset=s.borderInset+s.borderWidth/2;rounded(inset,inset,Math.max(0,g.width-2*inset),Math.max(0,g.height-2*inset),s.cornerRadius);ctx.stroke();ctx.setLineDash([]);}
+ targetCanvas.width=Math.max(1,Math.round(w*ratio));targetCanvas.height=Math.max(1,Math.round(h*ratio));
+ if(updateLive){targetCanvas.style.width=w+"px";targetCanvas.style.height=h+"px";view={scale,x:space-g.left,y:space-g.top};}
+ targetCtx.setTransform(scale*ratio,0,0,scale*ratio,(space-g.left)*scale*ratio,(space-g.top)*scale*ratio);
+ targetCtx.imageSmoothingEnabled=true;targetCtx.imageSmoothingQuality="high";
+ if(s.shadowRadius>0){targetCtx.shadowColor=cssColor(s.shadowColor);targetCtx.shadowBlur=s.shadowRadius;targetCtx.shadowOffsetY=2;}
+ else{targetCtx.shadowColor="transparent";targetCtx.shadowBlur=0;targetCtx.shadowOffsetY=0;}
+ rounded(targetCtx,0,0,g.width,g.height,s.cornerRadius);targetCtx.fillStyle=cssColor(s.backgroundColor);targetCtx.fill();targetCtx.shadowBlur=0;targetCtx.shadowOffsetY=0;
+ if(s.frame&&images.has(s.frame.path)){targetCtx.save();rounded(targetCtx,0,0,g.width,g.height,s.cornerRadius);targetCtx.clip();nineSlice(targetCtx,images.get(s.frame.path),g.width,g.height,s.frame.slice);targetCtx.restore();}
+ if(s.borderStyle!=="none"&&s.borderWidth){targetCtx.strokeStyle=cssColor(s.borderColor);targetCtx.lineWidth=s.borderWidth;targetCtx.setLineDash(s.borderStyle==="dash"?[4,3]:[]);const inset=s.borderInset+s.borderWidth/2;rounded(targetCtx,inset,inset,Math.max(0,g.width-2*inset),Math.max(0,g.height-2*inset),s.cornerRadius);targetCtx.stroke();targetCtx.setLineDash([]);}
  const layers=g.layers.slice().sort((a,b)=>(a.z||0)-(b.z||0));
- const drawLayer=l=>{const image=images.get(l.path);if(!image)return;const fit=G.fit(l,image);ctx.drawImage(image.image,fit.x,fit.y,fit.width,fit.height);};
+ const drawLayer=l=>{const image=images.get(l.path);if(!image)return;const fit=G.fit(l,image);targetCtx.drawImage(image.image,fit.x,fit.y,fit.width,fit.height);};
  layers.filter(l=>l.z<0).forEach(drawLayer);
  const high=packagePreview?0:Number($("highlight").value)-1;
- ctx.textBaseline="top";
+ targetCtx.textBaseline="top";
  g.cells.forEach((c,i)=>{
-  if(i===high){rounded(c.x-3,g.rowTop-2,c.width+6,c.height+4,5);ctx.fillStyle=cssColor(s.highlightColor);ctx.fill();}
-  if(c.comment&&g.hasAnnotation){ctx.font=g.comment+"px "+fontFace;ctx.fillStyle=cssColor(s.commentColor);ctx.fillText(c.comment,c.commentX,c.commentY);}
-  ctx.font=g.font+"px "+fontFace;ctx.fillStyle=cssColor(i===high?s.highlightTextColor:s.textColor);const tx=c.textX;ctx.fillText(c.label,tx,c.textY);ctx.fillText(c.text,tx+c.labelWidth+g.gap,c.textY);
+  if(i===high){rounded(targetCtx,c.x-3,g.rowTop-2,c.width+6,c.height+4,5);targetCtx.fillStyle=cssColor(s.highlightColor);targetCtx.fill();}
+  if(c.comment&&g.hasAnnotation){targetCtx.font=g.comment+"px "+fontFace;targetCtx.fillStyle=cssColor(s.commentColor);targetCtx.fillText(c.comment,c.commentX,c.commentY);}
+  targetCtx.font=g.font+"px "+fontFace;targetCtx.fillStyle=cssColor(i===high?s.highlightTextColor:s.textColor);const tx=c.textX;targetCtx.fillText(c.label,tx,c.textY);targetCtx.fillText(c.text,tx+c.labelWidth+g.gap,c.textY);
  });
  if(g.hasAnnotation&&g.above&&s.annotationSeparator.enabled){
   const x1=g.cells[0]?.x||0,x2=g.cells.at(-1)?g.cells.at(-1).x+g.cells.at(-1).width:g.width;
   const line=s.annotationSeparator,color=cssColor(line.color);
-  if(line.fadeEnds){const grad=ctx.createLinearGradient(x1,0,x2,0);grad.addColorStop(0,cssColor("#00"+line.color.slice(3)));grad.addColorStop(.2,color);grad.addColorStop(.8,color);grad.addColorStop(1,cssColor("#00"+line.color.slice(3)));ctx.fillStyle=grad;}else ctx.fillStyle=color;
-  ctx.fillRect(x1,g.rowTop+g.commentHeight+Math.max(0,(g.gap-line.thickness)/2),x2-x1,line.thickness);
+  if(line.fadeEnds){const grad=targetCtx.createLinearGradient(x1,0,x2,0);grad.addColorStop(0,cssColor("#00"+line.color.slice(3)));grad.addColorStop(.2,color);grad.addColorStop(.8,color);grad.addColorStop(1,cssColor("#00"+line.color.slice(3)));targetCtx.fillStyle=grad;}else targetCtx.fillStyle=color;
+  targetCtx.fillRect(x1,g.rowTop+g.commentHeight+Math.max(0,(g.gap-line.thickness)/2),x2-x1,line.thickness);
  }
  layers.filter(l=>l.z>=0).forEach(drawLayer);
- if(selected>=0&&!clean){const l=g.layers[selected];ctx.save();ctx.strokeStyle="#2784f0";ctx.lineWidth=1/scale;ctx.setLineDash([4/scale,3/scale]);ctx.strokeRect(l.left,l.top,l.width,l.height);ctx.setLineDash([]);ctx.fillStyle="#fff";for(const x of[l.left,l.left+l.width])for(const y of[l.top,l.top+l.height]){ctx.fillRect(x-3/scale,y-3/scale,6/scale,6/scale);ctx.strokeRect(x-3/scale,y-3/scale,6/scale,6/scale);}ctx.restore();}
- $("dimensions").textContent=Math.round(g.width)+" × "+Math.round(g.height)+" DIP"+(scale<requested-.01?" · 已适配画布":"");
+ if(selected>=0&&!clean){const l=g.layers[selected];if(l){targetCtx.save();targetCtx.strokeStyle="#2784f0";targetCtx.lineWidth=1/scale;targetCtx.setLineDash([4/scale,3/scale]);targetCtx.strokeRect(l.left,l.top,l.width,l.height);targetCtx.setLineDash([]);targetCtx.fillStyle="#fff";for(const x of[l.left,l.left+l.width])for(const y of[l.top,l.top+l.height]){targetCtx.fillRect(x-3/scale,y-3/scale,6/scale,6/scale);targetCtx.strokeRect(x-3/scale,y-3/scale,6/scale,6/scale);}targetCtx.restore();}}
+ if(updateLive)$("dimensions").textContent=Math.round(g.width)+" × "+Math.round(g.height)+" DIP"+(scale<requested-.01?" · 已适配画布":"");
 }
+function draw(clean=false,packagePreview=false){renderToCanvas(canvas,ctx,clean,packagePreview,true);}
 function usedAssets(previewBytes){
  const result=new Map(),add=name=>{if(!assets.has(name))throw Error("缺少素材："+name);result.set(name,assets.get(name));};
  for(const v of manifest.variants){v.layers.forEach(l=>add(l.path));if(v.style.frame)add(v.style.frame.path);}
- // Always generate a fresh preview; avoid an imported preview colliding with a live image.
- let preview="preview.png";while(result.has(preview))preview="studio-"+preview;
+ // Always generate a fresh preview; avoid case-insensitive collision with live assets.
+ let preview="preview.png";while(hasAssetIgnoreCase(result,preview))preview="studio-"+preview;
  const m=clone(manifest);m.preview=preview;result.set(preview,previewBytes);return {manifest:m,assets:result};
 }
-async function previewPng(packagePreview=false){try{draw(true,packagePreview);const blob=await new Promise(resolve=>canvas.toBlob(resolve,"image/png"));if(!blob)throw Error("无法生成预览");const bytes=new Uint8Array(await blob.arrayBuffer());P.png(bytes);return bytes;}finally{draw();}}
+async function previewPng(packagePreview=false){
+ const off=document.createElement("canvas"),offCtx=off.getContext("2d");
+ renderToCanvas(off,offCtx,true,packagePreview,false);
+ const blob=await new Promise(resolve=>off.toBlob(resolve,"image/png"));
+ if(!blob)throw Error("无法生成预览");
+ const bytes=new Uint8Array(await blob.arrayBuffer());P.png(bytes);return bytes;
+}
 async function loadPackage(bytes){
  const next=await P.readZip(bytes),decoded=await decodeAssets(next.manifest,next.assets,0,true);
  // Commit only after complete validation/decode; failed import keeps the active document.
@@ -175,7 +186,7 @@ $("image-file").onchange=safe(async()=>{const file=$("image-file").files[0];if(!
  const decoded=await imageFrom(bytes);
  const targetVariant=current(),purpose=imagePurpose;
  if(purpose==="layer"&&targetVariant.layers.length>=8){URL.revokeObjectURL(decoded.url);throw Error("每个变体最多八层");}
- let name;do{name="assets/image-"+(++assetSerial)+".png";}while(assets.has(name));
+ let name;do{name="assets/image-"+(++assetSerial)+".png";}while(hasAssetIgnoreCase(assets,name));
  remember();assets.set(name,bytes);images.set(name,decoded);
  if(purpose==="frame"){targetVariant.style.frame={path:name,slice:[0,0,0,0]};selected=-1;}
  else{const width=Math.min(140,decoded.width),height=Math.max(1,Math.round(width*decoded.height/decoded.width));targetVariant.layers.push({path:name,anchor:"bottom_right",x:8,y:-Math.min(512,height),width,height:Math.min(512,height),z:1});selected=targetVariant.layers.length-1;}
@@ -201,9 +212,9 @@ canvas.onpointerdown=e=>{
  if(found){selected=found.index;tab="appearance";const l=current().layers[selected];remember();drag={id:e.pointerId,clientX:e.clientX,clientY:e.clientY,scale:view.scale,x:l.x||0,y:l.y||0};canvas.setPointerCapture(e.pointerId);render();}
  else{const index=G.hit(geometry,p.x,p.y);if(index>=0)$("highlight").value=String(index+1);selected=-1;render();}
 };
-canvas.onpointermove=e=>{if(!drag||e.pointerId!==drag.id)return;const l=current().layers[selected];l.x=Math.max(-512,Math.min(512,Math.round(drag.x+(e.clientX-drag.clientX)/drag.scale)));l.y=Math.max(-512,Math.min(512,Math.round(drag.y+(e.clientY-drag.clientY)/drag.scale)));mark();draw();};
+canvas.onpointermove=e=>{if(!drag||e.pointerId!==drag.id)return;const l=current()?.layers?.[selected];if(!l){drag=null;return;}l.x=Math.max(-512,Math.min(512,Math.round(drag.x+(e.clientX-drag.clientX)/drag.scale)));l.y=Math.max(-512,Math.min(512,Math.round(drag.y+(e.clientY-drag.clientY)/drag.scale)));mark();draw();};
 const endDrag=e=>{if(drag&&drag.id===e.pointerId){drag=null;render();}};canvas.onpointerup=endDrag;canvas.onpointercancel=endDrag;
-window.addEventListener("keydown",async e=>{if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==="z"&&!["INPUT","SELECT","TEXTAREA"].includes(document.activeElement.tagName)&&!busy&&history.length){e.preventDefault();const state=JSON.parse(history.at(-1));await safe(async()=>{const decoded=await decodeAssets(state.manifest,assets,state.variant);history.pop();clearImages(images);images=decoded;manifest=state.manifest;variant=state.variant;selected=state.selected;mark();render();})();}});
+window.addEventListener("keydown",async e=>{if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==="z"&&!["INPUT","SELECT","TEXTAREA"].includes(document.activeElement.tagName)&&!busy&&history.length){e.preventDefault();if(drag){try{canvas.releasePointerCapture(drag.id);}catch{}drag=null;}const state=JSON.parse(history.at(-1));await safe(async()=>{const decoded=await decodeAssets(state.manifest,assets,state.variant);history.pop();clearImages(images);images=decoded;manifest=state.manifest;variant=state.variant;selected=state.selected;mark();render();})();}});
 window.addEventListener("beforeunload",e=>{if(dirty){e.preventDefault();e.returnValue="";}});
 new ResizeObserver(()=>draw()).observe($("stage"));
 render();

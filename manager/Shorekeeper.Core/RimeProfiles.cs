@@ -5,6 +5,8 @@ using YamlDotNet.RepresentationModel;
 
 namespace Shorekeeper.Core;
 
+public sealed record ShortcutEntry(string Code, string Phrase, int Weight = 100);
+
 public sealed class InputSettings
 {
     public bool Simplified { get; set; } = true;
@@ -14,11 +16,27 @@ public sealed class InputSettings
     public int? AnnotationLength { get; set; }
     public List<string> FuzzyGroups { get; set; } = [];
     public Dictionary<string, string> Shortcuts { get; set; } = [];
+    public List<ShortcutEntry> ShortcutEntries { get; set; } = [];
 }
 public sealed class RimeProfiles
 {
     public string Root { get; }
-    public RimeProfiles(string root) { Root = Path.GetFullPath(root); }
+    public RimeProfiles(string root) { Root = NormalizeRoot(root); }
+    public static string NormalizeRoot(string root)
+    {
+        string full = Path.GetFullPath(root);
+        string rootPart = Path.GetPathRoot(full) ?? "";
+        return full.Length > rootPart.Length ? Path.TrimEndingDirectorySeparator(full) : full;
+    }
+    public static bool IsSubPathOf(string root, string candidateFullPath)
+    {
+        string normRoot = NormalizeRoot(root);
+        string fullCandidate = Path.GetFullPath(candidateFullPath);
+        string prefix = normRoot.EndsWith(Path.DirectorySeparatorChar)
+            ? normRoot
+            : normRoot + Path.DirectorySeparatorChar;
+        return fullCandidate.StartsWith(prefix, StringComparison.OrdinalIgnoreCase);
+    }
     public static void ValidateId(string id) { if (!Regex.IsMatch(id, "^[a-z][a-z0-9_]{0,31}$")) throw new InvalidDataException("场景标识格式无效。"); }
     static readonly Dictionary<string, string[]> Fuzzy = new()
     {
@@ -35,8 +53,7 @@ public sealed class RimeProfiles
     static YamlMappingNode Read(string path)
     {
         if (!File.Exists(path)) return new();
-        var yaml = new YamlStream(); using var reader = File.OpenText(path); yaml.Load(reader);
-        return yaml.Documents[0].RootNode as YamlMappingNode ?? throw new InvalidDataException("YAML根节点不是映射。");
+        return RimeSettings.Parse(File.ReadAllText(path));
     }
     static YamlMappingNode Map(YamlMappingNode parent, string key)
     {
@@ -53,7 +70,7 @@ public sealed class RimeProfiles
     public string WriteChangesBackedUp(IReadOnlyDictionary<string, string?> changes)
     {
         var files = changes.Select(p => (Path: Path.GetFullPath(p.Key), Text: p.Value)).ToList();
-        if (files.Any(f => !f.Path.StartsWith(Root + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)) ||
+        if (files.Any(f => !IsSubPathOf(Root, f.Path)) ||
             files.Select(f => f.Path).Distinct(StringComparer.OrdinalIgnoreCase).Count() != files.Count)
             throw new InvalidDataException("配置路径越界或重复。");
         Directory.CreateDirectory(Root);
@@ -120,7 +137,21 @@ public sealed class RimeProfiles
             var values = rules.Children.OfType<YamlScalarNode>().Select(n => n.Value).ToHashSet();
             result.FuzzyGroups = Fuzzy.Where(pair => pair.Value.Any(values.Contains)).Select(pair => pair.Key).ToList();
         }
-        if (File.Exists(phrases)) foreach (var line in File.ReadLines(phrases).SkipWhile(l => l.Trim() != "...").Skip(1)) { var parts = line.Split('\t'); if (parts.Length == 3) result.Shortcuts[parts[1]] = parts[0]; }
+        if (!string.IsNullOrEmpty(phrases) && File.Exists(phrases))
+        {
+            foreach (var rawLine in File.ReadLines(phrases).SkipWhile(l => l.Trim() != "...").Skip(1))
+            {
+                string line = rawLine.TrimEnd('\r');
+                if (string.IsNullOrWhiteSpace(line) || line.TrimStart().StartsWith('#')) continue;
+                var parts = line.Split('\t');
+                if (parts.Length >= 2 && !string.IsNullOrEmpty(parts[0]) && !string.IsNullOrEmpty(parts[1]))
+                {
+                    int weight = parts.Length >= 3 && int.TryParse(parts[2].Trim(), out int w) && w >= 0 ? w : 100;
+                    result.ShortcutEntries.Add(new(parts[1], parts[0], weight));
+                    result.Shortcuts[parts[1]] = parts[0];
+                }
+            }
+        }
         return result;
     }
     public string Apply(string id, InputSettings settings)
@@ -132,54 +163,85 @@ public sealed class RimeProfiles
         if (scene) ValidateId(id); else if (schemaId != "wanxiang") throw new InvalidDataException("当前方案不支持万象设置。");
         var modes = new[] { "全拼", "自然码", "小鹤双拼", "微软双拼", "搜狗双拼", "智能ABC", "紫光双拼", "拼音加加" };
         if (!modes.Contains(settings.PinyinMode) || settings.FuzzyGroups.Any(n => !Fuzzy.ContainsKey(n))) throw new InvalidDataException("不支持的拼音模式或模糊音组。");
-        if (settings.Shortcuts.Any(p => !Regex.IsMatch(p.Key, "^[a-z][a-z0-9]{0,31}$") || p.Value.Length is < 1 or > 512 || p.Value.Contains('\n') || p.Value.Contains('\t')))
-            throw new InvalidDataException("快捷短语格式无效。");
         string file = scene ? Custom(id) : Path.Combine(Root, "wanxiang.custom.yaml");
         var document = Read(file); var patch = Map(document, "patch");
         var switches = Switches(Read(scene ? Schema(id) : Path.Combine(Root, "wanxiang.schema.yaml")));
         var previous = LoadScheme(schemaId);
+        List<ShortcutEntry> effectiveShortcuts;
+        bool shortcutsChanged = false;
+        if (scene)
+        {
+            bool entriesEdited = !settings.ShortcutEntries.SequenceEqual(previous.ShortcutEntries) &&
+                (settings.ShortcutEntries.Count > 0 || settings.Shortcuts.OrderBy(p => p.Key, StringComparer.Ordinal).SequenceEqual(previous.Shortcuts.OrderBy(p => p.Key, StringComparer.Ordinal)));
+            bool dictEdited = !settings.Shortcuts.OrderBy(p => p.Key, StringComparer.Ordinal).SequenceEqual(previous.Shortcuts.OrderBy(p => p.Key, StringComparer.Ordinal));
+            if (entriesEdited)
+            {
+                effectiveShortcuts = settings.ShortcutEntries;
+                shortcutsChanged = true;
+            }
+            else if (dictEdited)
+            {
+                effectiveShortcuts = settings.Shortcuts.Select(p => new ShortcutEntry(p.Key, p.Value, 100)).ToList();
+                shortcutsChanged = true;
+            }
+            else
+            {
+                effectiveShortcuts = previous.ShortcutEntries;
+            }
+            if (effectiveShortcuts.Any(e => !Regex.IsMatch(e.Code, "^[a-z][a-z0-9]{0,31}$") ||
+                    e.Phrase.Length is < 1 or > 512 || e.Phrase.Contains('\n') || e.Phrase.Contains('\r') || e.Phrase.Contains('\t') || e.Weight < 0))
+                throw new InvalidDataException("快捷短语格式无效。");
+        }
+        else
+        {
+            if (settings.Shortcuts.Any(p => !Regex.IsMatch(p.Key, "^[a-z][a-z0-9]{0,31}$") || p.Value.Length is < 1 or > 512 || p.Value.Contains('\n') || p.Value.Contains('\t')) ||
+                settings.ShortcutEntries.Any(e => !Regex.IsMatch(e.Code, "^[a-z][a-z0-9]{0,31}$") || e.Phrase.Length is < 1 or > 512 || e.Phrase.Contains('\n') || e.Phrase.Contains('\r') || e.Phrase.Contains('\t') || e.Weight < 0))
+                throw new InvalidDataException("快捷短语格式无效。");
+            effectiveShortcuts = [];
+        }
         if (previous.AnnotationLength != settings.AnnotationLength)
         {
             if (previous.AnnotationLength == null || settings.AnnotationLength is null or < 1 or > 64)
                 throw new InvalidDataException("当前万象版本不支持候选注音长度设置。");
-            patch.Children[new YamlScalarNode("super_comment/candidate_length")] = new YamlScalarNode(settings.AnnotationLength.Value.ToString());
+            RimeSettings.SetPatchValue(patch, "super_comment/candidate_length", new YamlScalarNode(settings.AnnotationLength.Value.ToString()));
         }
         if (previous.Simplified != settings.Simplified)
-            patch.Children[new YamlScalarNode($"switches/@{FindSwitch(switches, "s2s")}/reset")] = new YamlScalarNode(settings.Simplified ? "0" : "1");
+            RimeSettings.SetPatchValue(patch, $"switches/@{FindSwitch(switches, "s2s")}/reset", new YamlScalarNode(settings.Simplified ? "0" : "1"));
         if (previous.ContextReorder != settings.ContextReorder)
-            patch.Children[new YamlScalarNode($"switches/@{FindSwitch(switches, "context_reorder")}/reset")] = new YamlScalarNode(settings.ContextReorder ? "1" : "0");
+            RimeSettings.SetPatchValue(patch, $"switches/@{FindSwitch(switches, "context_reorder")}/reset", new YamlScalarNode(settings.ContextReorder ? "1" : "0"));
         if (previous.EnableCorrection != settings.EnableCorrection)
-            patch.Children[new YamlScalarNode("translator/enable_correction")] = new YamlScalarNode(settings.EnableCorrection ? "true" : "false");
-        // Preserve rules not owned by this module, including earlier fuzzy spellings.
+            RimeSettings.SetPatchValue(patch, "translator/enable_correction", new YamlScalarNode(settings.EnableCorrection ? "true" : "false"));
+        // Preserve rules not owned by this module, including earlier fuzzy spellings and nested speller/algebra/+ nodes.
         var known = Fuzzy.Values.SelectMany(v => v).Concat(new[] { "derive/^z/zh/", "derive/^c/ch/", "derive/^s/sh/" }).ToHashSet();
-        var rules = patch.Children.TryGetValue("speller/algebra/+", out var old) && old is YamlSequenceNode oldRules
+        var rules = RimeSettings.ReadNode(patch, "speller/algebra/+") is YamlSequenceNode oldRules
             ? oldRules.Children.OfType<YamlScalarNode>().Where(n => !known.Contains(n.Value ?? "")).Select(n => new YamlScalarNode(n.Value)).ToList() : [];
         rules.AddRange(settings.FuzzyGroups.Distinct().SelectMany(n => Fuzzy[n]).Select(s => new YamlScalarNode(s)));
-        if (!previous.FuzzyGroups.ToHashSet().SetEquals(settings.FuzzyGroups)) patch.Children[new YamlScalarNode("speller/algebra/+")] = new YamlSequenceNode(rules);
+        if (!previous.FuzzyGroups.ToHashSet().SetEquals(settings.FuzzyGroups))
+            RimeSettings.SetPatchValue(patch, "speller/algebra/+", new YamlSequenceNode(rules));
         if (previous.PinyinMode != settings.PinyinMode)
         {
             var refs = RimeSettings.ReadNode(patch, "speller/algebra/__patch") is YamlSequenceNode oldRefs ? oldRefs.Children.ToList() : new List<YamlNode>();
             int index = refs.FindIndex(n => n is YamlScalarNode scalar && scalar.Value?.StartsWith("wanxiang_algebra:/base/") == true);
             var reference = new YamlScalarNode("wanxiang_algebra:/base/" + settings.PinyinMode);
             if (index < 0) refs.Insert(0, reference); else refs[index] = reference;
-            patch.Children[new YamlScalarNode("speller/algebra/__patch")] = new YamlSequenceNode(refs);
+            RimeSettings.SetPatchValue(patch, "speller/algebra/__patch", new YamlSequenceNode(refs));
         }
         var changes = new List<ConfigChange>();
-        if (scene && !previous.Shortcuts.OrderBy(p => p.Key).SequenceEqual(settings.Shortcuts.OrderBy(p => p.Key)))
+        if (scene && shortcutsChanged)
         {
-            patch.Children[new YamlScalarNode("translator/prism")] = new YamlScalarNode("wanxiang_" + id);
-            patch.Children[new YamlScalarNode("custom_phrase/dictionary")] = new YamlScalarNode("shortcuts_" + id);
-            patch.Children[new YamlScalarNode("custom_phrase/prism")] = new YamlScalarNode("shortcuts_" + id);
+            RimeSettings.SetPatchValue(patch, "translator/prism", new YamlScalarNode("wanxiang_" + id));
+            RimeSettings.SetPatchValue(patch, "custom_phrase/dictionary", new YamlScalarNode("shortcuts_" + id));
+            RimeSettings.SetPatchValue(patch, "custom_phrase/prism", new YamlScalarNode("shortcuts_" + id));
             string phrases = Path.Combine(Root, $"shortcuts_{id}.dict.yaml");
-            changes.Add(new(phrases, File.Exists(phrases) ? File.ReadAllText(phrases) : "", ShortcutDictionary(id, settings.Shortcuts)));
+            changes.Add(new(phrases, File.Exists(phrases) ? File.ReadAllText(phrases) : "", ShortcutDictionary(id, effectiveShortcuts)));
         }
         if (changes.Count > 0 || previous.AnnotationLength != settings.AnnotationLength || previous.Simplified != settings.Simplified || previous.ContextReorder != settings.ContextReorder || previous.EnableCorrection != settings.EnableCorrection || previous.PinyinMode != settings.PinyinMode || !previous.FuzzyGroups.ToHashSet().SetEquals(settings.FuzzyGroups))
             changes.Add(new(file, File.Exists(file) ? File.ReadAllText(file) : "", Serialize(document)));
         return changes;
     }
-    static string ShortcutDictionary(string id, Dictionary<string, string> phrases) =>
+    static string ShortcutDictionary(string id, IReadOnlyList<ShortcutEntry> phrases) =>
         $"---\nname: shortcuts_{id}\nversion: '1.0'\nsort: by_weight\nuse_preset_vocabulary: false\nimport_tables: [custom_phrase]\n...\n" +
-        string.Join('\n', phrases.Select(p => $"{p.Value}\t{p.Key}\t100")) + "\n";
+        (phrases.Count == 0 ? "" : string.Join('\n', phrases.Select(p => $"{p.Phrase}\t{p.Code}\t{p.Weight}")) + "\n");
     public void Create(string id)
     {
         string target = Schema(id); if (File.Exists(target) || File.Exists(Custom(id)) || File.Exists(Path.Combine(Root, id + ".dict.yaml"))) throw new IOException("场景或同名词库已存在。");
@@ -234,7 +296,7 @@ public sealed class RimeProfiles
     public ConfigChange PreviewDictionary(string path, string source)
     {
         path = Path.GetFullPath(path);
-        if (Path.GetDirectoryName(path) != Root || !path.EndsWith(".dict.yaml", StringComparison.OrdinalIgnoreCase)) throw new InvalidDataException("请选择用户目录中的静态 .dict.yaml 词库。");
+        if (!string.Equals(RimeProfiles.NormalizeRoot(Path.GetDirectoryName(path) ?? ""), Root, StringComparison.OrdinalIgnoreCase) || !path.EndsWith(".dict.yaml", StringComparison.OrdinalIgnoreCase)) throw new InvalidDataException("请选择用户目录中的静态 .dict.yaml 词库。");
         if (new FileInfo(source).Length > 20 * 1024 * 1024) throw new InvalidDataException("词库超过20MiB。");
         var rows = new List<string>();
         foreach (string line in File.ReadLines(source))

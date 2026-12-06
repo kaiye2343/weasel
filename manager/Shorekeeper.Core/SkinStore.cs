@@ -13,7 +13,7 @@ public sealed class SkinStore
     public string Root { get; }
     public string StatePath => Path.Combine(Root, "state.json");
     public static string DefaultRoot => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ShorekeeperWeasel");
-    public SkinStore(string? root = null) => Root = Path.GetFullPath(root ?? DefaultRoot);
+    public SkinStore(string? root = null) => Root = RimeProfiles.NormalizeRoot(root ?? DefaultRoot);
     public static bool IsId(string value) => Regex.IsMatch(value, "^[a-z0-9][a-z0-9._-]{0,63}$") && !value.Contains("..");
     public static bool IsVersion(string value) => Regex.IsMatch(value, "^[0-9]+\\.[0-9]+\\.[0-9]+$");
 
@@ -24,7 +24,7 @@ public sealed class SkinStore
                 Regex.IsMatch(p, "^(CON|PRN|AUX|NUL|COM[0-9]|LPT[0-9])($|\\.)", RegexOptions.IgnoreCase)))
             throw new InvalidDataException("皮肤包含不安全的路径。");
         string full = Path.GetFullPath(Path.Combine(root, relative));
-        if (!full.StartsWith(Path.GetFullPath(root) + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+        if (!RimeProfiles.IsSubPathOf(root, full))
             throw new InvalidDataException("皮肤路径越界。");
         return full;
     }
@@ -55,6 +55,7 @@ public sealed class SkinStore
             uint crc = 0xffffffff;
             foreach (byte b in data) { crc ^= b; for (int k = 0; k < 8; k++) crc = (crc >> 1) ^ ((crc & 1) != 0 ? 0xedb88320u : 0); }
             if (~crc != BinaryPrimitives.ReadUInt32BigEndian(crcBytes)) throw new InvalidDataException("PNG校验失败。");
+            if (data.AsSpan(0, 4).SequenceEqual("acTL"u8)) throw new InvalidDataException("首版仅支持静态 PNG，不支持动态 APNG。");
             if (data.AsSpan(0, 4).SequenceEqual("IDAT"u8)) hasData = true;
             if (data.AsSpan(0, 4).SequenceEqual("IEND"u8)) { ended = true; break; }
         }
@@ -159,7 +160,10 @@ public sealed class SkinStore
     }
     internal void DiscardStaging(string staging)
     {
-        if (Path.GetDirectoryName(staging) == Root && Path.GetFileName(staging).StartsWith(".staging-", StringComparison.Ordinal) && Directory.Exists(staging)) Directory.Delete(staging, true);
+        string? parent = Path.GetDirectoryName(staging);
+        if (parent != null && string.Equals(RimeProfiles.NormalizeRoot(parent), Root, StringComparison.OrdinalIgnoreCase) &&
+            Path.GetFileName(staging).StartsWith(".staging-", StringComparison.Ordinal) && Directory.Exists(staging))
+            Directory.Delete(staging, true);
     }
     string ManagedDirectory(string id, string version)
     {
@@ -299,9 +303,27 @@ public sealed class SkinStore
     }
     public void Export(InstalledSkin skin, string destination)
     {
-        ValidateDirectory(skin.Directory);
+        var manifest = ValidateDirectory(skin.Directory);
         if (File.Exists(destination)) throw new IOException("导出目标已存在。");
-        ZipFile.CreateFromDirectory(skin.Directory, destination);
+        var names = new HashSet<string>(StringComparer.Ordinal) { "manifest.json", manifest.Preview };
+        var seenIgnoreCase = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "manifest.json", manifest.Preview };
+        foreach (var v in manifest.Variants)
+        {
+            foreach (var layer in v.Layers)
+                if (names.Add(layer.Path) && !seenIgnoreCase.Add(layer.Path))
+                    throw new InvalidDataException("皮肤资源存在大小写冲突：" + layer.Path);
+            if (v.Style.Frame is { } frame && names.Add(frame.Path) && !seenIgnoreCase.Add(frame.Path))
+                throw new InvalidDataException("皮肤资源存在大小写冲突：" + frame.Path);
+        }
+        Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(destination))!);
+        using var zip = ZipFile.Open(destination, ZipArchiveMode.Create);
+        foreach (string rel in names)
+        {
+            string sourcePath = rel == "manifest.json"
+                ? Path.Combine(skin.Directory, "manifest.json")
+                : ResolveAsset(skin.Directory, rel);
+            zip.CreateEntryFromFile(sourcePath, rel, CompressionLevel.Optimal);
+        }
     }
 }
 

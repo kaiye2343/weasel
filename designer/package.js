@@ -33,7 +33,7 @@ function png(bytes){
  }
  if(!ended||!hasData)fail("PNG 缺少图像数据");return {width,height};
 }
-const defaults={fontFace:"Microsoft YaHei UI",fontPoint:12,commentFontPoint:10,annotationPosition:"above",paddingLeft:8,paddingRight:8,paddingTop:4,paddingBottom:4,candidateSpacing:8,cornerRadius:8,shadowRadius:6,shadowColor:"#22101820",backgroundColor:"#FFF8FBFF",textColor:"#FF223448",commentColor:"#FF71869B",highlightColor:"#FFE0EDF9",highlightTextColor:"#FF1768AF",borderColor:"#FFC7D9E9",borderWidth:1,borderStyle:"solid",borderInset:0,annotationSeparator:{enabled:true,color:"#33000000",thickness:1,fadeEnds:true},frame:null};
+const defaults={fontFace:"Microsoft YaHei UI",fontPoint:16,commentFontPoint:11,annotationPosition:"beside",paddingLeft:16,paddingRight:16,paddingTop:12,paddingBottom:12,candidateSpacing:16,cornerRadius:12,shadowRadius:6,shadowColor:"#22101820",backgroundColor:"#FFF5FBFF",textColor:"#FF1C2F43",commentColor:"#FF617F99",highlightColor:"#FFDCEEFF",highlightTextColor:"#FF207BC8",borderColor:"#FF4DA9E9",borderWidth:2,borderStyle:"solid",borderInset:0,annotationSeparator:{enabled:true,color:"#55000000",thickness:1,fadeEnds:true},frame:null};
 const styleKeys=Object.keys(defaults);
 function style(value){
  keys(value,styleKeys,"样式");if(value.annotationSeparator!==undefined)object(value.annotationSeparator,"分隔线");const s={...defaults,...value,annotationSeparator:{...defaults.annotationSeparator,...value.annotationSeparator}};
@@ -74,7 +74,7 @@ function validate(m,assets){
   if(decoded>MAX_DECODED)fail("活动变体解码内存超过 64 MiB");
  }
  const manifest=enc.encode(JSON.stringify(m));if(manifest.length>1024*1024)fail("清单超过 1 MiB");
- let total=manifest.length;for(const [name,b] of assets){path(name);if(!/\.(png|json)$/i.test(name))fail("包内仅允许 PNG 和 JSON");if(name==="manifest.json")fail("资源不能覆盖清单");total+=b.length;}
+ let total=manifest.length;const seen=new Set(["manifest.json"]);for(const [name,b] of assets){path(name);if(!/\.(png|json)$/i.test(name))fail("包内仅允许 PNG 和 JSON");const lower=name.toLowerCase();if(seen.has(lower))fail("资源名称冲突或覆盖清单："+name);seen.add(lower);total+=b.length;}
  if(assets.size+1>256||total>MAX_EXPANDED)fail("皮肤资源规模超限");
  return m;
 }
@@ -131,7 +131,7 @@ async function readZip(bytes,inflateRaw=inflate){
  return {manifest,assets:entries};
 }
 function packageBytes(manifest,assets){validate(manifest,assets);return makeZip(new Map([["manifest.json",enc.encode(JSON.stringify(manifest,null,2)+"\n")],...assets]));}
-function newManifest(){return {schemaVersion:2,id:"my-skin",name:"我的皮肤",author:"本地作者",version:"1.0.0",minEngineVersion:"1.1",annotationSupport:"both",preview:"preview.png",variants:[{id:"light",name:"晴空",style:structuredClone(defaults),layers:[]}]};}
+function newManifest(){return {schemaVersion:2,id:"my-skin",name:"我的皮肤",author:"本地作者",version:"1.0.0",minEngineVersion:"1.1",annotationSupport:"both",preview:"preview.png",variants:[{id:"light",name:"晴空",style:{...structuredClone(defaults),annotationPosition:"above"},layers:[]}]};}
 const api={crc32,path,png,style,validate,makeZip,readZip,packageBytes,newManifest,defaults,MAX_ARCHIVE};
 if(typeof module!=="undefined")module.exports=api;else root.SkinPackage=api;
 })(globalThis);

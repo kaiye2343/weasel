@@ -60,10 +60,12 @@ public sealed class RimeSettings
         new SettingDefinition("keys", "punctuator/full_shape", "全角标点", "yaml-map", "{}", "与半角标点分别设置，支持方案专属补丁。"),
         new SettingDefinition("dictionary", "grammar/language", "语法模型", "model", "", "选择用户目录中的 .gram 文件；空值移除当前覆盖，恢复继承。")
     };
-    public RimeSettings(string root) { Root = Path.GetFullPath(root); }
+    public RimeSettings(string root) { Root = RimeProfiles.NormalizeRoot(root); }
+    public static bool IsValidSchemaId(string? id)
+        => !string.IsNullOrEmpty(id) && Regex.IsMatch(id, "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,95}$");
     public static void ValidateSchemaId(string id)
     {
-        if (!Regex.IsMatch(id, "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,95}$")) throw new InvalidDataException("方案标识无效。");
+        if (!IsValidSchemaId(id)) throw new InvalidDataException("方案标识无效。");
     }
     string Custom(string? schema, bool weasel = false)
     {
@@ -76,7 +78,10 @@ public sealed class RimeSettings
     {
         if (string.IsNullOrWhiteSpace(text)) return new();
         var stream = new YamlStream(); stream.Load(new StringReader(text));
-        return stream.Documents.Single().RootNode as YamlMappingNode ?? throw new InvalidDataException("配置必须是一个 YAML 映射。");
+        if (stream.Documents.Count == 0 || stream.Documents[0].RootNode == null) return new();
+        if (stream.Documents.Count > 1) throw new InvalidDataException("配置必须只包含单个 YAML 文档。");
+        if (stream.Documents[0].RootNode is YamlScalarNode emptyScalar && string.IsNullOrEmpty(emptyScalar.Value)) return new();
+        return stream.Documents[0].RootNode as YamlMappingNode ?? throw new InvalidDataException("配置必须是一个 YAML 映射。");
     }
     static YamlNode? At(YamlNode? node, string path)
     {
@@ -179,7 +184,7 @@ public sealed class RimeSettings
         if (definition.Key == "key_binder/bindings" && node is YamlSequenceNode bindings && bindings.Children.Any(n => n is not YamlMappingNode || At(n, "when") == null || At(n, "accept") == null || new[] { "send", "toggle", "set", "unset", "select" }.All(k => At(n, k) == null))) throw new InvalidDataException("按键绑定缺少 when、accept 或动作。");
         return node;
     }
-    static void RemoveNested(YamlMappingNode patch, string key)
+    public static void RemoveNested(YamlMappingNode patch, string key)
     {
         patch.Children.Remove(new YamlScalarNode(key));
         foreach (var entry in patch.Children.ToList())
@@ -188,6 +193,11 @@ public sealed class RimeSettings
         var parts = key.Split('/', 2);
         if (parts.Length == 2 && patch.Children.TryGetValue(parts[0], out var node) && node is YamlMappingNode map)
         { RemoveNested(map, parts[1]); if (map.Children.Count == 0) patch.Children.Remove(new YamlScalarNode(parts[0])); }
+    }
+    public static void SetPatchValue(YamlMappingNode patch, string key, YamlNode value)
+    {
+        RemoveNested(patch, key);
+        patch.Children[new YamlScalarNode(key)] = value;
     }
     public ConfigurationPlan Preview(string? schema, IEnumerable<(SettingDefinition Definition, string Value)> edits)
     {

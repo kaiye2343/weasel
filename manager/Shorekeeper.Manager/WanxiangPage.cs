@@ -49,7 +49,7 @@ public sealed class WanxiangPage : UserControl, ISettingsPage
         foreach (string name in RimeProfiles.FuzzyNames) { var check = new CheckBox { Content = name.Replace('_', '/'), Tag = name, IsChecked = original.FuzzyGroups.Contains(name), Margin = new(0, 8, 28, 12) }; check.Checked += (_, _) => context.MarkChanged(); check.Unchecked += (_, _) => context.MarkChanged(); fuzzy.Add(check); groups.Children.Add(check); }
         f.Children.Add(groups); panel.Children.Add(Elements.Card(f));
         var p = new StackPanel(); p.Children.Add(Elements.Text("快捷短语", 20));
-        if (schema.StartsWith("wanxiang_")) { shortcuts.Text = string.Join('\n', original.Shortcuts.Select(p => p.Key + "\t" + p.Value)); shortcuts.TextChanged += (_, _) => context.MarkChanged(); p.Children.Add(shortcuts); p.Children.Add(Elements.Text("每行：缩写<Tab>短语。场景短语独立保存。", 12, true)); }
+        if (schema.StartsWith("wanxiang_")) { shortcuts.Text = string.Join('\n', original.ShortcutEntries.Select(e => e.Weight == 100 ? $"{e.Code}\t{e.Phrase}" : $"{e.Code}\t{e.Phrase}\t{e.Weight}")); shortcuts.TextChanged += (_, _) => context.MarkChanged(); p.Children.Add(shortcuts); p.Children.Add(Elements.Text("每行：缩写<Tab>短语（可选<Tab>权重），支持同码多词与 # 注释。场景短语独立保存。", 12, true)); }
         else p.Children.Add(Elements.Text("基础方案的已有短语保持原样。可新建独立学习场景，在该场景中管理快捷短语。", 13, true));
         panel.Children.Add(Elements.Card(p));
         var capabilities = new StackPanel(); capabilities.Children.Add(Elements.Text("复用万象能力", 20));
@@ -61,11 +61,24 @@ public sealed class WanxiangPage : UserControl, ISettingsPage
     InputSettings Edited()
     {
         if (original == null) throw new InvalidOperationException("当前方案不支持万象设置。");
-        var value = new InputSettings { PinyinMode = mode.SelectedItem as string ?? original.PinyinMode, Simplified = simplified.IsChecked == true, EnableCorrection = correction.IsChecked == true, ContextReorder = reorder.IsChecked == true, FuzzyGroups = fuzzy.Where(c => c.IsChecked == true).Select(c => (string)c.Tag).ToList(), Shortcuts = new(original.Shortcuts) };
+        var value = new InputSettings { PinyinMode = mode.SelectedItem as string ?? original.PinyinMode, Simplified = simplified.IsChecked == true, EnableCorrection = correction.IsChecked == true, ContextReorder = reorder.IsChecked == true, FuzzyGroups = fuzzy.Where(c => c.IsChecked == true).Select(c => (string)c.Tag).ToList(), Shortcuts = new(original.Shortcuts), ShortcutEntries = [..original.ShortcutEntries] };
         value.AnnotationLength = original.AnnotationLength == null ? null : longAnnotations.IsChecked == true ? original.AnnotationLength >= 64 ? original.AnnotationLength : 64 : original.AnnotationLength < 64 ? original.AnnotationLength : 2;
         if (schema!.StartsWith("wanxiang_"))
         {
-            value.Shortcuts.Clear(); foreach (string line in shortcuts.Text.Split('\n', StringSplitOptions.RemoveEmptyEntries)) { var parts = line.TrimEnd('\r').Split('\t', 2); if (parts.Length != 2 || !value.Shortcuts.TryAdd(parts[0], parts[1])) throw new InvalidDataException("快捷短语须用 Tab 分隔，缩写不能重复。"); }
+            value.Shortcuts.Clear();
+            value.ShortcutEntries.Clear();
+            foreach (string raw in shortcuts.Text.Split('\n'))
+            {
+                string line = raw.TrimEnd('\r');
+                if (string.IsNullOrWhiteSpace(line) || line.TrimStart().StartsWith('#')) continue;
+                var parts = line.Split('\t');
+                if (parts.Length is < 2 or > 3) throw new InvalidDataException("快捷短语须用 Tab 分隔：缩写<Tab>短语（可选<Tab>权重）。");
+                int weight = 100;
+                if (parts.Length == 3 && (!int.TryParse(parts[2].Trim(), out weight) || weight < 0))
+                    throw new InvalidDataException("快捷短语权重须为非负整数。");
+                value.ShortcutEntries.Add(new(parts[0].Trim(), parts[1], weight));
+                value.Shortcuts[parts[0].Trim()] = parts[1];
+            }
         }
         return value;
     }

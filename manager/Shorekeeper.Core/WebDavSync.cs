@@ -99,7 +99,7 @@ public sealed class SnapshotSync(IWebDav dav, IRimeRunner rime)
 {
     public async Task<SyncResult> Run(string rimeRoot, CancellationToken ct = default)
     {
-        string root = Path.GetFullPath(rimeRoot), localId = RimeSnapshots.InstallationId(root);
+        string root = RimeProfiles.NormalizeRoot(rimeRoot), localId = RimeSnapshots.InstallationId(root);
         using var syncLock = new FileStream(Path.Combine(root, ".shorekeeper-sync.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
         string backup = RimeSnapshots.BackupAll(root);
         string incoming = Path.Combine(root, "backups", "incoming-config");
@@ -111,7 +111,7 @@ public sealed class SnapshotSync(IWebDav dav, IRimeRunner rime)
         {
             if (!SkinStore.IsId(id)) throw new InvalidDataException("远端设备标识无效。");
             var current = await dav.Get($"rime-sync/{id}/latest.json", ct); if (current == null) continue;
-            if (id == localId) { previousETag = current.ETag; previousExists = true; }
+            if (id == localId) { previousETag = current.ETag; previousExists = true; continue; }
             if (current.Content.Length > 1024 * 1024) throw new InvalidDataException("远端清单过大。");
             var index = JsonSerializer.Deserialize<SyncIndex>(current.Content, SkinJson.Options) ?? throw new InvalidDataException("远端清单无效。");
             if (index.SchemaVersion != 1 || !SkinStore.IsId(index.Generation) || index.Files.Count > 128) throw new InvalidDataException("远端快照版本或文件数无效。");

@@ -17,7 +17,7 @@ function effective(style,p){
  return s;
 }
 function layout(style,layers,candidates,annotations,measure,options={}){
- const font=style.fontPoint*4/3,comment=style.commentFontPoint*4/3,gap=options.density==="standard"?3:2,inset=options.density==="standard"?6:4;
+ const font=style.fontPoint*4/3,comment=style.commentFontPoint*4/3,gap=options.density==="standard"?3:2,inset=options.density==="standard"?6:options.density==="skin"?2:4;
  const size=(text,f)=>{const m=measure(text,f);return typeof m==="number"?{width:m,height:f*1.3}:m;};
  const cells=candidates.map((c,i)=>({text:c.text,comment:annotations?(c.comment||""):"",label:String(i+1)+"."}));
  const above=style.annotationPosition==="above",has=annotations&&style.annotationPosition!=="hidden"&&(cells.some(c=>c.comment)||(above&&options.emptyAnnotationMode==="reserve"));

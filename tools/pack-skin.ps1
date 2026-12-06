@@ -2,7 +2,7 @@ param([string]$Source = "$PSScriptRoot/../skins/shorekeeper", [string]$Destinati
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.IO.Compression
 $sourcePath = (Resolve-Path -LiteralPath $Source).Path
-$manifest = Get-Content -LiteralPath "$sourcePath/manifest.json" -Raw | ConvertFrom-Json
+$manifest = Get-Content -LiteralPath "$sourcePath/manifest.json" -Raw -Encoding UTF8 | ConvertFrom-Json
 if (!$Destination) {
     if ($manifest.id -notmatch '^[a-z0-9][a-z0-9._-]{0,63}$' -or $manifest.id.Contains('..') -or $manifest.version -notmatch '^[0-9]+\.[0-9]+\.[0-9]+$') { throw 'Invalid package identity' }
     $Destination = Join-Path "$PSScriptRoot/../output/archives" "$($manifest.id)-$($manifest.version).rimeskin"

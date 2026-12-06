@@ -25,6 +25,7 @@ string Package(string name, string? extra = null, Action<SkinManifest>? edit = n
 try
 {
     SkinDiagnosticsTests.Run(temp, Check);
+    await CoreContractsTests.Run(temp, project, Check, Reject);
     SettingsTests.Run(temp, Check, Reject);
     await DictionarySubscriptionTests.Run(temp, Check, Reject);
     await SkinLibraryTests.Run(temp, (name, edit) => Package(name, edit: edit), Check, Reject);
