@@ -13,7 +13,8 @@ Layout::Layout(const UIStyle& style,
       comments(_context.cinfo.comments),
       labels(_context.cinfo.labels),
       id(_context.cinfo.highlighted),
-      candidates_count((int)candidates.size()),
+      candidates_count(
+          (std::min)((int)candidates.size(), (int)MAX_CANDIDATES_COUNT)),
       labelFontValid(!!(_style.label_font_point > 0)),
       textFontValid(!!(_style.font_point > 0)),
       cmtFontValid(!!(_style.comment_font_point > 0)) {

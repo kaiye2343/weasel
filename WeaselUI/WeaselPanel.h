@@ -1,4 +1,4 @@
-#pragma once
+﻿#pragma once
 #include <WeaselIPCData.h>
 #include <WeaselUI.h>
 #include <WeaselSkin.h>
@@ -196,4 +196,5 @@ class WeaselPanel
   int m_hoverIndex = -1;
   HMONITOR m_hMonitor = NULL;
   bool m_redraw_by_monitor_change = false;
+  bool m_in_resize = false;
 };

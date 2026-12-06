@@ -9,14 +9,22 @@ class weasel::UIImpl {
   WeaselPanel panel;
 
   UIImpl(weasel::UI& ui) : panel(ui), shown(false) {}
-  ~UIImpl() {}
+  ~UIImpl() {
+    if (panel.IsWindow()) {
+      KillTimer(panel.m_hWnd, AUTOHIDE_TIMER);
+      RemovePropW(panel.m_hWnd, L"Weasel.UIImpl");
+    }
+    if (timer == UINT_PTR(this))
+      timer = 0;
+  }
   void Refresh() {
     if (!panel.IsWindow())
       return;
     if (timer) {
       Hide();
       KillTimer(panel.m_hWnd, AUTOHIDE_TIMER);
-      timer = 0;
+      if (timer == UINT_PTR(this))
+        timer = 0;
     }
     panel.Refresh();
   }
@@ -67,6 +75,7 @@ void UIImpl::ShowWithTimeout(size_t millisec) {
   DLOG(INFO) << "ShowWithTimeout: " << millisec;
   panel.ShowWindow(SW_SHOWNA);
   shown = true;
+  SetPropW(panel.m_hWnd, L"Weasel.UIImpl", reinterpret_cast<HANDLE>(this));
   SetTimer(panel.m_hWnd, AUTOHIDE_TIMER, static_cast<UINT>(millisec),
            &UIImpl::OnTimer);
   timer = UINT_PTR(this);
@@ -75,9 +84,11 @@ VOID CALLBACK UIImpl::OnTimer(_In_ HWND hwnd,
                               _In_ UINT uMsg,
                               _In_ UINT_PTR idEvent,
                               _In_ DWORD dwTime) {
+  (void)uMsg;
+  (void)dwTime;
   DLOG(INFO) << "OnTimer:";
   KillTimer(hwnd, idEvent);
-  UIImpl* self = (UIImpl*)timer;
+  UIImpl* self = reinterpret_cast<UIImpl*>(GetPropW(hwnd, L"Weasel.UIImpl"));
   timer = 0;
   if (self) {
     self->Hide();
@@ -112,10 +123,13 @@ bool UI::Create(HWND parent) {
 
 void UI::Destroy(bool full) {
   if (pimpl_) {
-    // destroy panel
     if (pimpl_->panel.IsWindow()) {
+      KillTimer(pimpl_->panel.m_hWnd, UIImpl::AUTOHIDE_TIMER);
+      RemovePropW(pimpl_->panel.m_hWnd, L"Weasel.UIImpl");
       pimpl_->panel.DestroyWindow();
     }
+    if (UIImpl::timer == UINT_PTR(pimpl_))
+      UIImpl::timer = 0;
     if (full) {
       delete pimpl_;
       pimpl_ = 0;

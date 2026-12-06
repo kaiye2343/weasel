@@ -51,10 +51,11 @@ BOOL WeaselTSF::_InitThreadMgrEventSink() {
 }
 
 void WeaselTSF::_UninitThreadMgrEventSink() {
-  ITfSource* pSource;
-  if (_dwThreadMgrEventSinkCookie == TF_INVALID_COOKIE)
+  ITfSource* pSource = nullptr;
+  if (!_pThreadMgr || _dwThreadMgrEventSinkCookie == TF_INVALID_COOKIE)
     return;
-  if (SUCCEEDED(_pThreadMgr->QueryInterface(IID_ITfSource, (void**)&pSource))) {
+  if (SUCCEEDED(_pThreadMgr->QueryInterface(IID_ITfSource, (void**)&pSource)) &&
+      pSource) {
     pSource->UnadviseSink(_dwThreadMgrEventSinkCookie);
     pSource->Release();
   }

@@ -4,10 +4,14 @@
 
 class CLangBarItemButton : public ITfLangBarItemButton, public ITfSource {
  public:
-  CLangBarItemButton(com_ptr<WeaselTSF> pTextService,
+  CLangBarItemButton(WeaselTSF* pTextService,
                      REFGUID guid,
                      weasel::UIStyle& style);
   ~CLangBarItemButton();
+  void DetachTextService() {
+    _pTextService = nullptr;
+    _pStyle = nullptr;
+  }
 
   /* IUnknown */
   STDMETHODIMP QueryInterface(REFIID riid, void** ppvObject);
@@ -37,12 +41,12 @@ class CLangBarItemButton : public ITfLangBarItemButton, public ITfSource {
 
  private:
   GUID _guid;
-  com_ptr<WeaselTSF> _pTextService;
+  WeaselTSF* _pTextService;
   com_ptr<ITfLangBarItemSink> _pLangBarItemSink;
   LONG _cRef; /* COM Reference count */
   DWORD _status;
   bool ascii_mode;
-  weasel::UIStyle& _style;
+  weasel::UIStyle* _pStyle;
   std::wstring _current_schema_zhung_icon;
   std::wstring _current_schema_ascii_icon;
 };

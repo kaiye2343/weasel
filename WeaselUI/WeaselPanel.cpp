@@ -1,4 +1,4 @@
-#include "stdafx.h"
+﻿#include "stdafx.h"
 #include "WeaselPanel.h"
 #include "SkinGeometry.h"
 #include "SkinImageLoader.h"
@@ -118,12 +118,16 @@ WeaselPanel::~WeaselPanel() {
 }
 
 void WeaselPanel::_ResizeWindow() {
+  if (!m_layout || m_in_resize)
+    return;
+  m_in_resize = true;
   CDCHandle dc = GetDC();
   _UpdateSkinGeometry();
-  CSize m_size = m_skin_size;
+  CSize m_size((std::max)(1L, m_skin_size.cx), (std::max)(1L, m_skin_size.cy));
   SetWindowPos(NULL, 0, 0, m_size.cx, m_size.cy,
                SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOZORDER | SWP_NOREDRAW);
   ReleaseDC(dc);
+  m_in_resize = false;
 }
 
 void WeaselPanel::_ReleaseSkinImages() {
@@ -283,6 +287,8 @@ void WeaselPanel::Refresh() {
   bool should_show_icon =
       (m_status.ascii_mode || !m_status.composing || !m_ctx.aux.empty());
   m_candidateCount = static_cast<BYTE>((std::min)(m_ctx.cinfo.candies.size(), size_t(MAX_CANDIDATES_COUNT)));
+  if (m_candidateCount == 0 && !m_status.composing)
+    m_sticky = false;
   // check if to hide candidates window
   // show tips status, two kind of situation: 1) only aux strings, don't care
   // icon status; 2)only icon(ascii mode switching)
@@ -313,7 +319,15 @@ void WeaselPanel::Refresh() {
       _CreateLayout();
 
       CDCHandle dc = GetDC();
-      m_layout->DoLayout(dc, pDWR);
+      try {
+        m_layout->DoLayout(dc, pDWR);
+      } catch (const ComException&) {
+        _InitFontRes(true);
+        try {
+          m_layout->DoLayout(dc, pDWR);
+        } catch (const ComException&) {
+        }
+      }
       ReleaseDC(dc);
     }
     if (styleChanged && m_placement_path.empty() && m_hWnd && IsWindowVisible()) {
@@ -451,7 +465,7 @@ LRESULT WeaselPanel::OnLeftClickedUp(UINT uMsg,
                                      WPARAM wParam,
                                      LPARAM lParam,
                                      BOOL& bHandled) {
-  if (hide_candidates) {
+  if (hide_candidates || !m_layout) {
     bHandled = true;
     return 0;
   }
@@ -462,7 +476,9 @@ LRESULT WeaselPanel::OnLeftClickedUp(UINT uMsg,
   ::KillTimer(m_hWnd, AUTOREV_TIMER);
   bar_scale_ = 1.0;
   ptimer = 0;
-  {
+  if (m_ctx.cinfo.highlighted >= 0 &&
+      static_cast<size_t>(m_ctx.cinfo.highlighted) < m_candidateCount &&
+      static_cast<size_t>(m_ctx.cinfo.highlighted) < MAX_CANDIDATES_COUNT) {
     // select by click
     CRect rect = m_layout->GetCandidateRect((int)m_ctx.cinfo.highlighted);
     if (m_istorepos)
@@ -480,6 +496,8 @@ LRESULT WeaselPanel::OnLeftClickedUp(UINT uMsg,
     } else {
       RedrawWindow();
     }
+  } else {
+    RedrawWindow();
   }
   bHandled = true;
   return 0;
@@ -489,7 +507,7 @@ LRESULT WeaselPanel::OnLeftClickedDown(UINT uMsg,
                                        WPARAM wParam,
                                        LPARAM lParam,
                                        BOOL& bHandled) {
-  if (hide_candidates) {
+  if (hide_candidates || !m_layout) {
     bHandled = true;
     return 0;
   }
@@ -498,7 +516,9 @@ LRESULT WeaselPanel::OnLeftClickedDown(UINT uMsg,
   point.y = GET_Y_LPARAM(lParam) - m_skin_origin.y;
 
   // capture
-  if (m_style.click_to_capture) {
+  if (m_style.click_to_capture && m_ctx.cinfo.highlighted >= 0 &&
+      static_cast<size_t>(m_ctx.cinfo.highlighted) < m_candidateCount &&
+      static_cast<size_t>(m_ctx.cinfo.highlighted) < MAX_CANDIDATES_COUNT) {
     CRect recth = m_layout->GetCandidateRect((int)m_ctx.cinfo.highlighted);
     if (m_istorepos)
       recth.OffsetRect(0, m_offsetys[m_ctx.cinfo.highlighted]);
@@ -603,8 +623,11 @@ VOID CALLBACK WeaselPanel::OnTimer(_In_ HWND hwnd,
                                    _In_ UINT uMsg,
                                    _In_ UINT_PTR idEvent,
                                    _In_ DWORD dwTime) {
+  (void)uMsg;
+  (void)dwTime;
   ::KillTimer(hwnd, idEvent);
-  WeaselPanel* self = (WeaselPanel*)ptimer;
+  WeaselPanel* self =
+      reinterpret_cast<WeaselPanel*>(::GetPropW(hwnd, L"Weasel.PanelSelf"));
   ptimer = 0;
   if (self) {
     self->bar_scale_ = 1.0;
@@ -616,7 +639,7 @@ LRESULT WeaselPanel::OnMouseMove(UINT uMsg,
                                  WPARAM wParam,
                                  LPARAM lParam,
                                  BOOL& bHandled) {
-  if (m_style.hover_type == UIStyle::NONE)
+  if (m_style.hover_type == UIStyle::NONE || !m_layout)
     return 0;
   if (m_mouse_entry == false) {
     TRACKMOUSEEVENT tme;
@@ -953,10 +976,8 @@ bool WeaselPanel::_DrawPreedit(const Text& text,
   if (!t.empty()) {
     weasel::TextRange range = m_layout->GetPreeditRange();
 
-    if (range.start < range.end) {
-      std::wstring before_str = t.substr(0, range.start);
-      std::wstring hilited_str = t.substr(range.start, range.end);
-      std::wstring after_str = t.substr(range.end);
+    if (range.start >= 0 && range.start < range.end &&
+        static_cast<size_t>(range.end) <= t.length()) {
       CSize beforeSz = m_layout->GetBeforeSize();
       CSize hilitedSz = m_layout->GetHilitedSize();
       CSize afterSz = m_layout->GetAfterSize();
@@ -1049,7 +1070,8 @@ bool WeaselPanel::_DrawPreeditBack(const Text& text,
   if (!t.empty()) {
     weasel::TextRange range = m_layout->GetPreeditRange();
 
-    if (range.start < range.end) {
+    if (range.start >= 0 && range.start < range.end &&
+        static_cast<size_t>(range.end) <= t.length()) {
       CSize beforeSz = m_layout->GetBeforeSize();
       CSize hilitedSz = m_layout->GetHilitedSize();
 
@@ -1155,7 +1177,8 @@ bool WeaselPanel::_DrawCandidates(CDCHandle& dc, bool back) {
       }
     }
     // draw semi-hilite background and shadow
-    if (m_hoverIndex >= 0) {
+    if (m_hoverIndex >= 0 && m_hoverIndex < m_candidateCount &&
+        m_hoverIndex < static_cast<int>(MAX_CANDIDATES_COUNT)) {
       rect = m_layout->GetCandidateRect(m_hoverIndex);
       IsToRoundStruct rd = m_layout->GetRoundInfo(m_hoverIndex);
       if (m_istorepos) {
@@ -1171,7 +1194,9 @@ bool WeaselPanel::_DrawCandidates(CDCHandle& dc, bool back) {
                      HALF_ALPHA_COLOR(m_style.hilited_candidate_border_color));
     }
     // draw highlighted background and shadow
-    {
+    if (m_ctx.cinfo.highlighted >= 0 &&
+        m_ctx.cinfo.highlighted < m_candidateCount &&
+        m_ctx.cinfo.highlighted < static_cast<int>(MAX_CANDIDATES_COUNT)) {
       rect = m_layout->GetHighlightRect();
       bool markSt = bar_scale_ == 1.0 || (!m_style.mark_text.empty());
       IsToRoundStruct rd = m_layout->GetRoundInfo(m_ctx.cinfo.highlighted);
@@ -1245,7 +1270,8 @@ bool WeaselPanel::_DrawCandidates(CDCHandle& dc, bool back) {
                  labeltxtFormat.Get());
       }
       // Draw text
-      std::wstring text = candidates.at(i).str;
+      const std::wstring text =
+          (size_t)i < candidates.size() ? candidates.at(i).str : std::wstring();
       if (!text.empty()) {
         rect = m_layout->GetCandidateTextRect((int)i);
         if (m_istorepos)
@@ -1254,7 +1280,8 @@ bool WeaselPanel::_DrawCandidates(CDCHandle& dc, bool back) {
                  txtFormat.Get());
       }
       // Draw comment
-      std::wstring comment = comments.at(i).str;
+      const std::wstring comment =
+          (size_t)i < comments.size() ? comments.at(i).str : std::wstring();
       if (m_style.skin_supports_annotation && m_style.annotation_position != 2 && !comment.empty() && COLORNOTTRANSPARENT(comment_text_color)) {
         rect = m_layout->GetCandidateCommentRect((int)i);
         if (m_istorepos)
@@ -1267,7 +1294,10 @@ bool WeaselPanel::_DrawCandidates(CDCHandle& dc, bool back) {
     // draw highlight mark
     {
       if (!m_style.mark_text.empty() &&
-          COLORNOTTRANSPARENT(m_style.hilited_mark_color)) {
+          COLORNOTTRANSPARENT(m_style.hilited_mark_color) &&
+          m_ctx.cinfo.highlighted >= 0 &&
+          m_ctx.cinfo.highlighted < m_candidateCount &&
+          m_ctx.cinfo.highlighted < static_cast<int>(MAX_CANDIDATES_COUNT)) {
         CRect rc = m_layout->GetHighlightRect();
         if (m_istorepos)
           rc.OffsetRect(0, m_offsetys[m_ctx.cinfo.highlighted]);
@@ -1301,6 +1331,9 @@ bool WeaselPanel::_DrawCandidates(CDCHandle& dc, bool back) {
 
 // draw client area
 void WeaselPanel::DoPaint(CDCHandle dc) {
+  (void)dc;
+  if (!m_layout)
+    return;
   weasel::performance::Scope paintProbe(
       weasel::performance::GetProcessProbe(),
       weasel::performance::Stage::PaintSubmit);
@@ -1308,6 +1341,8 @@ void WeaselPanel::DoPaint(CDCHandle dc) {
   ModifyStyleEx(WS_EX_TRANSPARENT, WS_EX_LAYERED);
   GetClientRect(&rcw);
   const CSize base_size = m_layout->GetContentSize();
+  if (base_size.cx <= 0 || base_size.cy <= 0)
+    return;
   rcw = CRect(0, 0, base_size.cx, base_size.cy);
   // prepare memDC
   CDCHandle hdc = ::GetDC(m_hWnd);
@@ -1330,13 +1365,23 @@ void WeaselPanel::DoPaint(CDCHandle dc) {
   memset(pixels, 0, (size_t)rcw.Width() * rcw.Height() * 4);
   HGDIOBJ oldBitmap = ::SelectObject(memDC, memBitmap);
   ReleaseDC(hdc);
+  struct MemDcGuard {
+    HDC dc;
+    HGDIOBJ oldBmp;
+    HBITMAP bmp;
+    ~MemDcGuard() {
+      ::SelectObject(dc, oldBmp);
+      ::DeleteDC(dc);
+      ::DeleteObject(bmp);
+    }
+  } memGuard{memDC, oldBitmap, memBitmap};
   bool drawn = false;
   if (!hide_candidates) {
     CRect auxrc = m_layout->GetAuxiliaryRect();
     CRect preeditrc = m_layout->GetPreeditRect();
     if (m_istorepos) {
-      CRect* rects = new CRect[m_candidateCount];
-      int* btmys = new int[m_candidateCount];
+      CRect rects[MAX_CANDIDATES_COUNT];
+      int btmys[MAX_CANDIDATES_COUNT] = {};
       for (auto i = 0; i < m_candidateCount && i < MAX_CANDIDATES_COUNT; ++i) {
         rects[i] = m_layout->GetCandidateRect(i);
         btmys[i] = rects[i].bottom;
@@ -1366,8 +1411,6 @@ void WeaselPanel::DoPaint(CDCHandle dc) {
                            DPI_SCALE(m_style.candidate_spacing)) -
                           rects[i].bottom;
       }
-      delete[] rects;
-      delete[] btmys;
     }
     // Cache only the fixed base. Candidate highlights, annotations and text stay live.
     const bool background = (!m_ctx.empty() && !m_style.inline_preedit) ||
@@ -1391,18 +1434,20 @@ void WeaselPanel::DoPaint(CDCHandle dc) {
       m_skin_base_pixels.clear();
       if (!cacheBase || m_skin_base_pixels.capacity() > 8ULL * 1024 * 1024)
         std::vector<BYTE>().swap(m_skin_base_pixels);
+      {
+        Gdiplus::Bitmap under(rcw.Width(), rcw.Height(), rcw.Width() * 4,
+                              PixelFormat32bppPARGB, static_cast<BYTE*>(pixels));
+        Gdiplus::Graphics graphics(&under);
+        graphics.SetInterpolationMode(
+            Gdiplus::InterpolationModeHighQualityBicubic);
+        _DrawSkinImages(graphics, CPoint(0, 0), true);
+        graphics.Flush(Gdiplus::FlushIntentionSync);
+      }
       if (background)
         _HighlightText(memDC, backrc, m_style.back_color, m_style.shadow_color,
                      DPI_SCALE(m_style.round_corner_ex), BackType::BACKGROUND,
                      IsToRoundStruct(), m_style.border_color);
       GdiFlush();
-      Gdiplus::Bitmap under(rcw.Width(), rcw.Height(), rcw.Width() * 4,
-                            PixelFormat32bppPARGB, static_cast<BYTE*>(pixels));
-      Gdiplus::Graphics graphics(&under);
-      graphics.SetInterpolationMode(
-          Gdiplus::InterpolationModeHighQualityBicubic);
-      _DrawSkinImages(graphics, CPoint(0, 0), true);
-      graphics.Flush(Gdiplus::FlushIntentionSync);
       const auto& frame = m_style.skin_frame_image.empty() ? m_style.background_image : m_style.skin_frame_image;
       // Failed frame loads must remain retryable; do not freeze an incomplete base.
       const bool frameReady = !background || frame.empty() || IS_FULLSCREENLAYOUT(m_style) ||
@@ -1436,25 +1481,30 @@ void WeaselPanel::DoPaint(CDCHandle dc) {
     _DrawAnnotationSeparators(memDC);
     // background and candidates back, hilite back drawing end
 
-    // begin  texts drawing, if pRenderTarget failed, force to reinit
+    // begin texts drawing, if pRenderTarget failed, force to reinit
     // directwrite resources
-    if (FAILED(pDWR->pRenderTarget->BindDC(memDC, &rcw))) {
+    try {
+      if (FAILED(pDWR->pRenderTarget->BindDC(memDC, &rcw))) {
+        _InitFontRes(true);
+        pDWR->pRenderTarget->BindDC(memDC, &rcw);
+      }
+      pDWR->pRenderTarget->BeginDraw();
+      // draw auxiliary string
+      if (!m_ctx.aux.str.empty())
+        drawn |= _DrawPreedit(m_ctx.aux, memDC, auxrc);
+      // draw preedit string
+      if (!m_layout->IsInlinePreedit() && !m_ctx.preedit.str.empty())
+        drawn |= _DrawPreedit(m_ctx.preedit, memDC, preeditrc);
+      // draw candidates string
+      if (m_candidateCount)
+        drawn |= _DrawCandidates(memDC);
+      if (FAILED(pDWR->pRenderTarget->EndDraw())) {
+        _InitFontRes(true);
+        InvalidateRect(NULL, FALSE);
+      }
+    } catch (const ComException&) {
       _InitFontRes(true);
-      pDWR->pRenderTarget->BindDC(memDC, &rcw);
-    }
-    pDWR->pRenderTarget->BeginDraw();
-    // draw auxiliary string
-    if (!m_ctx.aux.str.empty())
-      drawn |= _DrawPreedit(m_ctx.aux, memDC, auxrc);
-    // draw preedit string
-    if (!m_layout->IsInlinePreedit() && !m_ctx.preedit.str.empty())
-      drawn |= _DrawPreedit(m_ctx.preedit, memDC, preeditrc);
-    // draw candidates string
-    if (m_candidateCount)
-      drawn |= _DrawCandidates(memDC);
-    if (FAILED(pDWR->pRenderTarget->EndDraw())) {
-      _InitFontRes(true);
-      Refresh();
+      InvalidateRect(NULL, FALSE);
     }
     // end texts drawing
 
@@ -1491,11 +1541,6 @@ void WeaselPanel::DoPaint(CDCHandle dc) {
       ShowWindow(SW_HIDE);
   }
   _LayerUpdate(rcw, memDC);
-
-  // clean objs
-  ::SelectObject(memDC, oldBitmap);
-  ::DeleteDC(memDC);
-  ::DeleteObject(memBitmap);
 }
 
 // 由于某些软件并不依赖 WM_PAINT 消息来重绘，在消息循环中直接忽略掉了 WM_PAINT
@@ -1704,6 +1749,11 @@ LRESULT WeaselPanel::OnCreate(UINT uMsg,
                               WPARAM wParam,
                               LPARAM lParam,
                               BOOL& bHandled) {
+  (void)uMsg;
+  (void)wParam;
+  (void)lParam;
+  (void)bHandled;
+  ::SetPropW(m_hWnd, L"Weasel.PanelSelf", reinterpret_cast<HANDLE>(this));
   m_mouse_entry = false;
   m_hoverIndex = -1;
   Refresh();
@@ -1714,6 +1764,14 @@ LRESULT WeaselPanel::OnDestroy(UINT uMsg,
                                WPARAM wParam,
                                LPARAM lParam,
                                BOOL& bHandled) {
+  (void)uMsg;
+  (void)wParam;
+  (void)lParam;
+  (void)bHandled;
+  ::KillTimer(m_hWnd, AUTOREV_TIMER);
+  ::RemovePropW(m_hWnd, L"Weasel.PanelSelf");
+  if (ptimer == UINT_PTR(this))
+    ptimer = 0;
   m_hoverIndex = -1;
   _ReleaseSkinImages();
   m_lastMousePos = {-1, -1};
@@ -1745,6 +1803,8 @@ void WeaselPanel::MoveTo(RECT const& rc) {
   }
   if (!m_layout)
     return;  // avoid handling nullptr in _RepositionWindow
+  if (abs(rc.top - m_inputPos.top) > DPI_SCALE(50))
+    m_sticky = false;
   m_redraw_by_monitor_change = false;
   // if ascii_tip_follow_cursor set, move tip icon to mouse cursor
   if (m_style.ascii_tip_follow_cursor && m_ctx.empty() &&

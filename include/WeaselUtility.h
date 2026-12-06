@@ -380,9 +380,10 @@ inline string HRESULTToString(HRESULT hr) {
   return string(buffer);
 }
 
-struct ComException {
+struct ComException : public std::exception {
   HRESULT result;
   ComException(HRESULT const value) : result(value) {}
+  const char* what() const noexcept override { return "COM HRESULT failure"; }
 };
 
 #define HR(result) HR_Impl(result, __FILE__, __LINE__)

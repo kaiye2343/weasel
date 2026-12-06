@@ -58,51 +58,84 @@ long long ImageBytes(const std::filesystem::path& path) {
     throw std::runtime_error("Invalid PNG or dimensions");
   return (long long)image.GetWidth() * image.GetHeight() * 4;
 }
-void ApplyStyle(const Object& spec, const std::filesystem::path& root, UIStyle& s) {
+void ApplyStyle(const Object& spec,
+                const std::filesystem::path& root,
+                UIStyle& s,
+                bool partial = false) {
   if (auto* separator = spec.if_contains("annotationSeparator")) {
     const auto& line = separator->as_object();
-    s.annotation_separator_enabled = line.if_contains("enabled") ? line.at("enabled").as_bool() : true;
-    s.annotation_separator_color = Color(line, "color", 0x55000000);
-    s.annotation_separator_thickness = Number(line, "thickness", 1, 1, 4);
-    s.annotation_separator_fade = line.if_contains("fadeEnds") ? line.at("fadeEnds").as_bool() : true;
+    s.annotation_separator_enabled =
+        line.if_contains("enabled")
+            ? line.at("enabled").as_bool()
+            : (partial ? s.annotation_separator_enabled : true);
+    s.annotation_separator_color =
+        Color(line, "color", partial ? s.annotation_separator_color : 0x55000000);
+    s.annotation_separator_thickness = Number(
+        line, "thickness", partial ? s.annotation_separator_thickness : 1, 1, 4);
+    s.annotation_separator_fade =
+        line.if_contains("fadeEnds")
+            ? line.at("fadeEnds").as_bool()
+            : (partial ? s.annotation_separator_fade : true);
   }
-  if (auto* font = spec.if_contains("fontFace")) s.font_face = u8tow(font->as_string().c_str());
-  s.label_font_face = s.comment_font_face = s.font_face;
+  if (auto* font = spec.if_contains("fontFace")) {
+    s.font_face = u8tow(font->as_string().c_str());
+    s.label_font_face = s.comment_font_face = s.font_face;
+  } else if (!partial) {
+    s.label_font_face = s.comment_font_face = s.font_face;
+  }
   s.font_point = s.label_font_point = Number(spec, "fontPoint", s.font_point, 8, 48);
-  s.comment_font_point = Number(spec, "commentFontPoint", 11, 8, 32);
-  s.skin_padding = {Number(spec, "paddingLeft", 16, 0, 256), Number(spec, "paddingTop", 12, 0, 256),
-                    Number(spec, "paddingRight", 16, 0, 256), Number(spec, "paddingBottom", 12, 0, 256)};
+  s.comment_font_point = Number(
+      spec, "commentFontPoint", partial ? s.comment_font_point : 11, 8, 32);
+  const int padL = (partial && s.skin_padding.size() == 4) ? s.skin_padding[0] : 16;
+  const int padT = (partial && s.skin_padding.size() == 4) ? s.skin_padding[1] : 12;
+  const int padR = (partial && s.skin_padding.size() == 4) ? s.skin_padding[2] : 16;
+  const int padB = (partial && s.skin_padding.size() == 4) ? s.skin_padding[3] : 12;
+  s.skin_padding = {Number(spec, "paddingLeft", padL, 0, 256),
+                    Number(spec, "paddingTop", padT, 0, 256),
+                    Number(spec, "paddingRight", padR, 0, 256),
+                    Number(spec, "paddingBottom", padB, 0, 256)};
   s.margin_x = s.margin_y = 0;
-  s.candidate_spacing = Number(spec, "candidateSpacing", 16, 0, 256);
-  s.round_corner = s.round_corner_ex = Number(spec, "cornerRadius", 12, 0, 64);
-  s.shadow_radius = Number(spec, "shadowRadius", 6, 0, 32);
-  s.border = Number(spec, "borderWidth", 2, 0, 12);
-  s.skin_border_inset = Number(spec, "borderInset", 0, 0, 32);
-  std::string border = spec.if_contains("borderStyle") ? String(spec, "borderStyle") : "solid";
-  if (border != "none" && border != "solid" && border != "dash") throw std::runtime_error("Unknown border style");
-  s.skin_border_style = border == "dash" ? 2 : border == "solid" ? 1 : 0;
-  std::string annotation = spec.if_contains("annotationPosition") ? String(spec, "annotationPosition") : "beside";
-  if (annotation != "above" && annotation != "beside" && annotation != "hidden") throw std::runtime_error("Unknown annotation position");
-  s.annotation_position = annotation == "above" ? 1 : annotation == "hidden" ? 2 : 0;
+  s.candidate_spacing = Number(
+      spec, "candidateSpacing", partial ? s.candidate_spacing : 16, 0, 256);
+  s.round_corner = s.round_corner_ex =
+      Number(spec, "cornerRadius", partial ? s.round_corner : 12, 0, 64);
+  s.shadow_radius =
+      Number(spec, "shadowRadius", partial ? s.shadow_radius : 6, 0, 32);
+  s.border = Number(spec, "borderWidth", partial ? s.border : 2, 0, 12);
+  s.skin_border_inset =
+      Number(spec, "borderInset", partial ? s.skin_border_inset : 0, 0, 32);
+  if (!partial || spec.if_contains("borderStyle")) {
+    std::string border = spec.if_contains("borderStyle") ? String(spec, "borderStyle") : "solid";
+    if (border != "none" && border != "solid" && border != "dash") throw std::runtime_error("Unknown border style");
+    s.skin_border_style = border == "dash" ? 2 : border == "solid" ? 1 : 0;
+  }
+  if (!partial || spec.if_contains("annotationPosition")) {
+    std::string annotation = spec.if_contains("annotationPosition") ? String(spec, "annotationPosition") : "beside";
+    if (annotation != "above" && annotation != "beside" && annotation != "hidden") throw std::runtime_error("Unknown annotation position");
+    s.annotation_position = annotation == "above" ? 1 : annotation == "hidden" ? 2 : 0;
+  }
   s.back_color = Color(spec, "backgroundColor", s.back_color);
   s.text_color = s.candidate_text_color = s.label_text_color = Color(spec, "textColor", s.candidate_text_color);
   s.comment_text_color = s.hilited_comment_text_color = Color(spec, "commentColor", s.comment_text_color);
   s.hilited_candidate_back_color = Color(spec, "highlightColor", s.hilited_candidate_back_color);
   s.hilited_candidate_text_color = s.hilited_label_text_color = Color(spec, "highlightTextColor", s.hilited_candidate_text_color);
   s.border_color = Color(spec, "borderColor", s.border_color);
-  s.shadow_color = Color(spec, "shadowColor", 0x22201810);
-  s.skin_frame_image.clear(); s.skin_frame_slice.clear();
-  if (auto* frame = spec.if_contains("frame"); frame && !frame->is_null()) {
-    const auto& f = frame->as_object();
-    s.skin_frame_image = Asset(root, String(f, "path")).wstring();
-    ImageBytes(s.skin_frame_image);
-    Gdiplus::Bitmap frameBitmap(s.skin_frame_image.c_str());
-    const auto& slice = f.at("slice").as_array();
-    if (slice.size() != 4) throw std::runtime_error("Four frame slices required");
-    for (auto& n : slice) { auto v = n.as_int64(); if (v < 0 || v > 2048) throw std::runtime_error("Invalid frame slice"); s.skin_frame_slice.push_back((int)v); }
-    if (s.skin_frame_slice[0] + s.skin_frame_slice[2] >= (int)frameBitmap.GetWidth() ||
-        s.skin_frame_slice[1] + s.skin_frame_slice[3] >= (int)frameBitmap.GetHeight())
-      throw std::runtime_error("Empty frame center");
+  s.shadow_color = Color(spec, "shadowColor", partial ? s.shadow_color : 0x22201810);
+  if (!partial || spec.if_contains("frame")) {
+    s.skin_frame_image.clear();
+    s.skin_frame_slice.clear();
+    if (auto* frame = spec.if_contains("frame"); frame && !frame->is_null()) {
+      const auto& f = frame->as_object();
+      s.skin_frame_image = Asset(root, String(f, "path")).wstring();
+      ImageBytes(s.skin_frame_image);
+      Gdiplus::Bitmap frameBitmap(s.skin_frame_image.c_str());
+      const auto& slice = f.at("slice").as_array();
+      if (slice.size() != 4) throw std::runtime_error("Four frame slices required");
+      for (auto& n : slice) { auto v = n.as_int64(); if (v < 0 || v > 2048) throw std::runtime_error("Invalid frame slice"); s.skin_frame_slice.push_back((int)v); }
+      if (s.skin_frame_slice[0] + s.skin_frame_slice[2] >= (int)frameBitmap.GetWidth() ||
+          s.skin_frame_slice[1] + s.skin_frame_slice[3] >= (int)frameBitmap.GetHeight())
+        throw std::runtime_error("Empty frame center");
+    }
   }
 }
 }
@@ -150,8 +183,8 @@ bool LoadSkinManifest(const std::filesystem::path& manifest,
       UIStyle next = style;
       next.skin_supports_annotation = support != "none";
       auto root = std::filesystem::absolute(manifest).parent_path();
-      ApplyStyle(v.at("style").as_object(), root, next);
-      if (!overrides.empty()) ApplyStyle(ReadObject(overrides), root, next);
+      ApplyStyle(v.at("style").as_object(), root, next, false);
+      if (!overrides.empty()) ApplyStyle(ReadObject(overrides), root, next, true);
       next.skin_images.clear(); long long bytes = 0;
       if (!next.skin_frame_image.empty()) bytes += ImageBytes(next.skin_frame_image);
       const auto& layers = v.at("layers").as_array();
@@ -191,7 +224,7 @@ bool LoadActiveSkin(UIStyle& style, std::string& error) {
     auto dir = root / L"skins" / std::filesystem::u8path(id) / std::filesystem::u8path(version);
     UIStyle next = style;
     if (!LoadSkinManifest(dir / L"manifest.json", String(state, "variantId"), next, error)) return false;
-    if (auto* spec = state.if_contains("styleOverride"); spec && !spec->is_null()) ApplyStyle(spec->as_object(), dir, next);
+    if (auto* spec = state.if_contains("styleOverride"); spec && !spec->is_null()) ApplyStyle(spec->as_object(), dir, next, true);
     long long bytes = next.skin_frame_image.empty() ? 0 : ImageBytes(next.skin_frame_image);
     for (const auto& image : next.skin_images) bytes += ImageBytes(image.path);
     if (bytes > 64LL * 1024 * 1024) throw std::runtime_error("Decoded skin exceeds 64MiB");

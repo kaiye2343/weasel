@@ -1,4 +1,4 @@
-#include "stdafx.h"
+﻿#include "stdafx.h"
 #include "StandardLayout.h"
 
 using namespace weasel;
@@ -6,9 +6,9 @@ using namespace weasel;
 std::wstring StandardLayout::GetLabelText(const std::vector<Text>& labels,
                                           int id,
                                           const wchar_t* format) const {
-  wchar_t buffer[128];
-  swprintf_s<128>(buffer, format, labels.at(id).str.c_str());
-  return std::wstring(buffer);
+  if (id < 0 || static_cast<size_t>(id) >= labels.size())
+    return std::wstring();
+  return FormatLabelTextSafe(format, labels[static_cast<size_t>(id)].str);
 }
 
 void weasel::StandardLayout::GetTextSizeDW(
@@ -88,14 +88,16 @@ CSize StandardLayout::GetPreeditSize(CDCHandle dc,
   const std::wstring& preedit = text.str;
   const std::vector<weasel::TextAttribute>& attrs = text.attributes;
   CSize size(0, 0);
+  _range = weasel::TextRange();
   if (!preedit.empty()) {
-    weasel::TextRange range;
     for (size_t j = 0; j < attrs.size(); ++j)
       if (attrs[j].type == weasel::HIGHLIGHTED)
         _range = attrs[j].range;
-    if (_range.start < _range.end) {
+    if (_range.start >= 0 && _range.start < _range.end &&
+        static_cast<size_t>(_range.end) <= preedit.size()) {
       std::wstring before_str = preedit.substr(0, _range.start);
-      std::wstring hilited_str = preedit.substr(_range.start, _range.end);
+      std::wstring hilited_str = preedit.substr(
+          _range.start, static_cast<size_t>(_range.end - _range.start));
       std::wstring after_str = preedit.substr(_range.end);
       GetTextSizeDW(before_str, before_str.length(), pTextFormat, pDWR,
                     &_beforesz);
@@ -156,7 +158,9 @@ void weasel::StandardLayout::_PrepareRoundInfo(CDCHandle& dc) {
   const int tmp[5] = {UIStyle::LAYOUT_VERTICAL, UIStyle::LAYOUT_HORIZONTAL,
                       UIStyle::LAYOUT_VERTICAL_TEXT, UIStyle::LAYOUT_VERTICAL,
                       UIStyle::LAYOUT_HORIZONTAL};
-  int layout_type = tmp[_style.layout_type];
+  int layout_type = (_style.layout_type >= 0 && _style.layout_type < 5)
+                        ? tmp[_style.layout_type]
+                        : UIStyle::LAYOUT_VERTICAL;
   bool textHemispherical = false, cand0Hemispherical = false;
   if (!_style.inline_preedit) {
     CRect textRect(_preeditRect);

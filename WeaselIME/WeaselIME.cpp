@@ -119,7 +119,7 @@ HRESULT WeaselIME::RegisterUIClass() {
   wc.style = CS_IME;
   wc.lpfnWndProc = WeaselIME::UIWndProc;
   wc.cbClsExtra = 0;
-  wc.cbWndExtra = 2 * sizeof(LONG);
+  wc.cbWndExtra = 2 * sizeof(LONG_PTR);
   wc.hInstance = GetModuleInstance();
   wc.hCursor = NULL;
   wc.hIcon = NULL;
@@ -199,12 +199,17 @@ std::shared_ptr<WeaselIME> WeaselIME::GetInstance(HIMC hIMC) {
 }
 
 void WeaselIME::Cleanup() {
-  std::for_each(s_instances.begin(), s_instances.end(),
-                [](std::pair<const HIMC, std::shared_ptr<WeaselIME>>& pair) {
-                  pair.second->OnIMESelect(FALSE);
-                });
-  std::lock_guard<std::mutex> lock(s_instances.get_mutex());
-  s_instances.clear();
+  if (!s_instances.is_valid())
+    return;
+  std::map<HIMC, std::shared_ptr<WeaselIME>> snapshot;
+  {
+    std::lock_guard<std::mutex> lock(s_instances.get_mutex());
+    snapshot.swap(s_instances);
+  }
+  for (auto& pair : snapshot) {
+    if (pair.second)
+      pair.second->OnIMESelect(FALSE);
+  }
 }
 
 HRESULT WeaselIME::OnIMESelect(BOOL fSelect) {
@@ -247,6 +252,11 @@ HRESULT WeaselIME::OnIMEFocus(BOOL fFocus) {
 
 LRESULT WeaselIME::OnUIMessage(HWND hWnd, UINT uMsg, WPARAM wp, LPARAM lp) {
   LPINPUTCONTEXT lpIMC = (LPINPUTCONTEXT)ImmLockIMC(m_hIMC);
+  if (!lpIMC) {
+    if (!IsIMEMessage(uMsg))
+      return DefWindowProcW(hWnd, uMsg, wp, lp);
+    return 0;
+  }
   switch (uMsg) {
     case WM_IME_NOTIFY: {
       EZDBGONLYLOGGERPRINT("WM_IME_NOTIFY: wp = 0x%x, lp = 0x%x, HIMC = 0x%x",
@@ -437,8 +447,8 @@ HRESULT WeaselIME::_Finalize() {
       ImmDestroyIMCC(lpIMC->hCompStr);
       lpIMC->hCompStr = NULL;
     }
+    ImmUnlockIMC(m_hIMC);
   }
-  ImmUnlockIMC(m_hIMC);
 
   return S_OK;
 }
@@ -461,6 +471,16 @@ HRESULT WeaselIME::_EndComposition(LPCWSTR composition) {
     if (!lpIMC)
       return E_FAIL;
 
+    const size_t compLen = wcslen(composition);
+    if (compLen >= MAX_COMPOSITION_SIZE && lpIMC->hCompStr) {
+      const DWORD neededBytes = static_cast<DWORD>(
+          sizeof(CompositionInfo) +
+          (compLen + 1 - MAX_COMPOSITION_SIZE) * sizeof(WCHAR));
+      HIMCC resized = ImmReSizeIMCC(lpIMC->hCompStr, neededBytes);
+      if (resized)
+        lpIMC->hCompStr = resized;
+    }
+
     lpCompStr = (LPCOMPOSITIONSTRING)ImmLockIMCC(lpIMC->hCompStr);
     if (!lpCompStr) {
       ImmUnlockIMC(m_hIMC);
@@ -468,10 +488,14 @@ HRESULT WeaselIME::_EndComposition(LPCWSTR composition) {
     }
 
     CompositionInfo* pInfo = (CompositionInfo*)lpCompStr;
-    static_assert(_countof(pInfo->szResultStr) <=
-                      (std::numeric_limits<DWORD>::max)(),
-                  "Composition buffer must fit DWORD");
-    wcscpy_s(pInfo->szResultStr, composition);
+    const DWORD totalBytes = ImmGetIMCCSize(lpIMC->hCompStr);
+    const size_t resultCap =
+        totalBytes > pInfo->cs.dwResultStrOffset
+            ? (totalBytes - pInfo->cs.dwResultStrOffset) / sizeof(WCHAR)
+            : _countof(pInfo->szResultStr);
+    if (totalBytes > lpCompStr->dwSize)
+      lpCompStr->dwSize = totalBytes;
+    wcsncpy_s(pInfo->szResultStr, resultCap, composition, _TRUNCATE);
     lpCompStr->dwResultStrLen =
         static_cast<DWORD>(wcslen(pInfo->szResultStr));
 
@@ -550,7 +574,7 @@ void WeaselIME::_UpdateInputPosition(LPINPUTCONTEXT lpIMC, POINT pt) {
   }
 
   ClientToScreen(lpIMC->hWnd, &pt);
-  if (pt.x < -4096 || pt.x >= 4096 || pt.y < -4096 || pt.y >= 4096) {
+  if (pt.x < -32768 || pt.x >= 32768 || pt.y < -32768 || pt.y >= 32768) {
     EZDBGONLYLOGGERPRINT("Input position out of range, possibly invalid.");
     return;
   }

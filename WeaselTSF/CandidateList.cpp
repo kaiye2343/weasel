@@ -9,7 +9,7 @@
 using namespace std;
 using namespace weasel;
 
-CCandidateList::CCandidateList(com_ptr<WeaselTSF> pTextService)
+CCandidateList::CCandidateList(WeaselTSF* pTextService)
     : _ui(make_unique<UI>()), _tsf(pTextService), _pbShow(TRUE) {
   _cRef = 1;
 }
@@ -42,30 +42,31 @@ STDMETHODIMP CCandidateList::QueryInterface(REFIID riid, void** ppvObj) {
 }
 
 STDMETHODIMP_(ULONG) CCandidateList::AddRef(void) {
-  return ++_cRef;
+  return static_cast<ULONG>(InterlockedIncrement(&_cRef));
 }
 
 STDMETHODIMP_(ULONG) CCandidateList::Release(void) {
-  LONG cr = --_cRef;
+  LONG cr = InterlockedDecrement(&_cRef);
 
-  assert(_cRef >= 0);
+  assert(cr >= 0);
 
-  if (_cRef == 0) {
+  if (cr == 0) {
     delete this;
   }
 
-  return cr;
+  return static_cast<ULONG>(cr);
 }
 
 STDMETHODIMP CCandidateList::GetDescription(BSTR* pbstr) {
-  static auto str = SysAllocString(L"Candidate List");
-  if (pbstr) {
-    *pbstr = str;
-  }
-  return S_OK;
+  if (!pbstr)
+    return E_INVALIDARG;
+  *pbstr = SysAllocString(L"Candidate List");
+  return *pbstr ? S_OK : E_OUTOFMEMORY;
 }
 
 STDMETHODIMP CCandidateList::GetGUID(GUID* pguid) {
+  if (!pguid)
+    return E_INVALIDARG;
   /// 36c3c795-7159-45aa-ab12-30229a51dbd3
   *pguid = {0x36c3c795,
             0x7159,
@@ -88,6 +89,8 @@ STDMETHODIMP CCandidateList::Show(BOOL showCandidateWindow) {
 }
 
 STDMETHODIMP CCandidateList::IsShown(BOOL* pIsShow) {
+  if (!pIsShow)
+    return E_INVALIDARG;
   *pIsShow = _ui->IsShown();
   return S_OK;
 }
@@ -102,7 +105,11 @@ STDMETHODIMP CCandidateList::GetUpdatedFlags(DWORD* pdwFlags) {
 }
 
 STDMETHODIMP CCandidateList::GetDocumentMgr(ITfDocumentMgr** ppdim) {
+  if (!ppdim)
+    return E_INVALIDARG;
   *ppdim = nullptr;
+  if (!_tsf)
+    return E_FAIL;
   auto pThreadMgr = _tsf->_GetThreadMgr();
   if (pThreadMgr == nullptr) {
     return E_FAIL;
@@ -114,25 +121,32 @@ STDMETHODIMP CCandidateList::GetDocumentMgr(ITfDocumentMgr** ppdim) {
 }
 
 STDMETHODIMP CCandidateList::GetCount(UINT* pCandidateCount) {
+  if (!pCandidateCount)
+    return E_INVALIDARG;
   *pCandidateCount = static_cast<UINT>(_ui->ctx().cinfo.candies.size());
   return S_OK;
 }
 
 STDMETHODIMP CCandidateList::GetSelection(UINT* pSelectedCandidateIndex) {
-  *pSelectedCandidateIndex = _ui->ctx().cinfo.highlighted;
+  if (!pSelectedCandidateIndex)
+    return E_INVALIDARG;
+  const int hi = _ui->ctx().cinfo.highlighted;
+  *pSelectedCandidateIndex = hi >= 0 ? static_cast<UINT>(hi) : 0;
   return S_OK;
 }
 
 STDMETHODIMP CCandidateList::GetString(UINT uIndex, BSTR* pbstr) {
+  if (!pbstr)
+    return E_INVALIDARG;
   *pbstr = nullptr;
   auto& cinfo = _ui->ctx().cinfo;
   if (uIndex >= cinfo.candies.size())
     return E_INVALIDARG;
 
   auto& str = cinfo.candies[uIndex].str;
-  *pbstr = SysAllocStringLen(str.c_str(), static_cast<UINT>(str.size()) + 1);
+  *pbstr = SysAllocStringLen(str.c_str(), static_cast<UINT>(str.size()));
 
-  return S_OK;
+  return *pbstr ? S_OK : E_OUTOFMEMORY;
 }
 
 STDMETHODIMP CCandidateList::GetPageIndex(UINT* pIndex,
@@ -151,18 +165,23 @@ STDMETHODIMP CCandidateList::GetPageIndex(UINT* pIndex,
 }
 
 STDMETHODIMP CCandidateList::SetPageIndex(UINT* pIndex, UINT uPageCnt) {
+  (void)uPageCnt;
   if (!pIndex)
     return E_INVALIDARG;
   return S_OK;
 }
 
 STDMETHODIMP CCandidateList::GetCurrentPage(UINT* puPage) {
+  if (!puPage)
+    return E_INVALIDARG;
   *puPage = 0;
   return S_OK;
 }
 
 STDMETHODIMP CCandidateList::SetSelection(UINT nIndex) {
-  _ui->ctx().cinfo.highlighted = nIndex;
+  if (nIndex >= _ui->ctx().cinfo.candies.size())
+    return E_INVALIDARG;
+  _ui->ctx().cinfo.highlighted = static_cast<int>(nIndex);
   return S_OK;
 }
 
@@ -172,17 +191,21 @@ STDMETHODIMP CCandidateList::Finalize(void) {
 }
 
 STDMETHODIMP CCandidateList::Abort(void) {
-  _tsf->_AbortComposition(true);
+  if (_tsf)
+    _tsf->_AbortComposition(true);
   Destroy();
   return S_OK;
 }
 
 STDMETHODIMP CCandidateList::SetIntegrationStyle(GUID guidIntegrationStyle) {
+  (void)guidIntegrationStyle;
   return S_OK;
 }
 
 STDMETHODIMP CCandidateList::GetSelectionStyle(
     TfIntegratableCandidateListSelectionStyle* ptfSelectionStyle) {
+  if (!ptfSelectionStyle)
+    return E_INVALIDARG;
   *ptfSelectionStyle = _selectionStyle;
   return S_OK;
 }
@@ -190,17 +213,24 @@ STDMETHODIMP CCandidateList::GetSelectionStyle(
 STDMETHODIMP CCandidateList::OnKeyDown(WPARAM wParam,
                                        LPARAM lParam,
                                        BOOL* pIsEaten) {
+  (void)wParam;
+  (void)lParam;
+  if (!pIsEaten)
+    return E_INVALIDARG;
   *pIsEaten = TRUE;
   return S_OK;
 }
 
 STDMETHODIMP CCandidateList::ShowCandidateNumbers(BOOL* pIsShow) {
+  if (!pIsShow)
+    return E_INVALIDARG;
   *pIsShow = TRUE;
   return S_OK;
 }
 
 STDMETHODIMP CCandidateList::FinalizeExactCompositionString() {
-  _tsf->_AbortComposition(false);
+  if (_tsf)
+    _tsf->_AbortComposition(false);
   return E_NOTIMPL;
 }
 
@@ -252,7 +282,7 @@ HWND CCandidateList::_GetActiveWnd() {
   com_ptr<ITfDocumentMgr> pDocumentMgr;
   com_ptr<ITfContext> pContext;
   com_ptr<ITfContextView> pContextView;
-  com_ptr<ITfThreadMgr> pThreadMgr = _tsf->_GetThreadMgr();
+  com_ptr<ITfThreadMgr> pThreadMgr = _tsf ? _tsf->_GetThreadMgr() : nullptr;
 
   HWND w = NULL;
 
@@ -260,8 +290,10 @@ HWND CCandidateList::_GetActiveWnd() {
   _pContextDocument = nullptr;
 
   if (pThreadMgr != nullptr && SUCCEEDED(pThreadMgr->GetFocus(&pDocumentMgr)) &&
-      SUCCEEDED(pDocumentMgr->GetTop(&pContext)) &&
-      SUCCEEDED(pContext->GetActiveView(&pContextView))) {
+      pDocumentMgr != nullptr &&
+      SUCCEEDED(pDocumentMgr->GetTop(&pContext)) && pContext != nullptr &&
+      SUCCEEDED(pContext->GetActiveView(&pContextView)) &&
+      pContextView != nullptr) {
     // Set current context
     _pContextDocument = pContext;
     pContextView->GetWnd(&w);
@@ -274,6 +306,8 @@ HWND CCandidateList::_GetActiveWnd() {
 
 HRESULT CCandidateList::_UpdateUIElement() {
   HRESULT hr = S_OK;
+  if (!_tsf)
+    return S_OK;
 
   com_ptr<ITfUIElementMgr> pUIElementMgr;
   com_ptr<ITfThreadMgr> pThreadMgr = _tsf->_GetThreadMgr();
@@ -290,7 +324,7 @@ HRESULT CCandidateList::_UpdateUIElement() {
 }
 
 void CCandidateList::StartUI() {
-  if (_uiStarted)
+  if (_uiStarted || !_tsf)
     return;
 
   com_ptr<ITfThreadMgr> pThreadMgr = _tsf->_GetThreadMgr();
@@ -310,7 +344,8 @@ void CCandidateList::StartUI() {
   if (!_ui->uiCallback())
     _ui->SetUICallBack([this](size_t* const sel, size_t* const hov,
                               bool* const next, bool* const scroll_next) {
-      _tsf->HandleUICallback(sel, hov, next, scroll_next);
+      if (_tsf)
+        _tsf->HandleUICallback(sel, hov, next, scroll_next);
     });
   hr = pUIElementMgr->BeginUIElement(this, &_pbShow, &uiid);
   if (FAILED(hr)) {
@@ -331,13 +366,11 @@ void CCandidateList::EndUI() {
   if (!_uiStarted)
     return;
 
-  com_ptr<ITfThreadMgr> pThreadMgr = _tsf->_GetThreadMgr();
+  com_ptr<ITfThreadMgr> pThreadMgr = _tsf ? _tsf->_GetThreadMgr() : nullptr;
   if (pThreadMgr) {
     com_ptr<ITfUIElementMgr> emgr;
     auto hr = pThreadMgr->QueryInterface(&emgr);
-    if (FAILED(hr))
-      return;
-    if (emgr != NULL)
+    if (SUCCEEDED(hr) && emgr != NULL)
       emgr->EndUIElement(uiid);
   }
   _uiStarted = false;

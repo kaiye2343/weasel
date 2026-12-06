@@ -7,8 +7,9 @@ class WeaselTSF;
 class CCandidateList : public ITfIntegratableCandidateListUIElement,
                        public ITfCandidateListUIElementBehavior {
  public:
-  CCandidateList(com_ptr<WeaselTSF> pTextService);
+  CCandidateList(WeaselTSF* pTextService);
   ~CCandidateList();
+  void DetachTextService() { _tsf = nullptr; }
 
   // IUnknown
   STDMETHODIMP QueryInterface(REFIID riid, _Outptr_ void** ppvObj);
@@ -78,9 +79,9 @@ class CCandidateList : public ITfIntegratableCandidateListUIElement,
   void _MakeUIWindow();
 
   std::unique_ptr<weasel::UI> _ui;
-  DWORD _cRef;
-  com_ptr<WeaselTSF> _tsf;
-  DWORD uiid;
+  LONG _cRef;
+  WeaselTSF* _tsf;
+  DWORD uiid = 0;
   TfIntegratableCandidateListSelectionStyle _selectionStyle =
       STYLE_ACTIVE_SELECTION;
 

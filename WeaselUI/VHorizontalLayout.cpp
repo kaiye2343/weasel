@@ -111,7 +111,8 @@ void VHorizontalLayout::DoLayout(CDCHandle dc, PDWR pDWR) {
       bool cmtFontNotTrans =
           (i == id && (_style.hilited_comment_text_color & 0xff000000)) ||
           (i != id && (_style.comment_text_color & 0xff000000));
-      if (!comments.at(i).str.empty() && cmtFontValid && cmtFontNotTrans) {
+      if (i < static_cast<int>(comments.size()) &&
+          !comments.at(i).str.empty() && cmtFontValid && cmtFontNotTrans) {
         h += _style.hilite_spacing;
         const std::wstring& comment = comments.at(i).str;
         GetTextSizeDW(comment, comment.length(), pDWR->pCommentTextFormat, pDWR,
@@ -207,7 +208,8 @@ void VHorizontalLayout::DoLayout(CDCHandle dc, PDWR pDWR) {
         _auxiliaryRect.OffsetRect(
             _candidateRects[0].right + _style.spacing - _auxiliaryRect.left, 0);
     }
-  } else
+  } else if ((!IsInlinePreedit() && !_context.preedit.str.empty()) ||
+             !_context.aux.str.empty())
     width -= _style.spacing;
 
   height += real_margin_y;
@@ -226,7 +228,9 @@ void VHorizontalLayout::DoLayout(CDCHandle dc, PDWR pDWR) {
     _candidateRects[i].bottom = bottom;
   }
 
-  _highlightRect = _candidateRects[id];
+  const int safeId =
+      (id >= 0 && id < candidates_count && id < MAX_CANDIDATES_COUNT) ? id : 0;
+  _highlightRect = _candidateRects[safeId];
   _contentSize.SetSize(width + offsetX, height + offsetY);
 
   // calc page indicator
@@ -361,7 +365,8 @@ void VHorizontalLayout::DoLayoutWithWrap(CDCHandle dc, PDWR pDWR) {
       bool cmtFontNotTrans =
           (i == id && (_style.hilited_comment_text_color & 0xff000000)) ||
           (i != id && (_style.comment_text_color & 0xff000000));
-      if (!comments.at(i).str.empty() && cmtFontValid && cmtFontNotTrans) {
+      if (i < static_cast<int>(comments.size()) &&
+          !comments.at(i).str.empty() && cmtFontValid && cmtFontNotTrans) {
         const std::wstring& comment = comments.at(i).str;
         GetTextSizeDW(comment, comment.length(), pDWR->pCommentTextFormat, pDWR,
                       &size);
@@ -448,9 +453,16 @@ void VHorizontalLayout::DoLayoutWithWrap(CDCHandle dc, PDWR pDWR) {
     }
     width = minleft_of_cols[col_cnt] + width_of_cols[col_cnt] - offsetX;
     height = max(height, max_height_of_cols);
-    _highlightRect = _candidateRects[id];
-  } else
-    width -= _style.spacing + offsetX;
+    const int safeIdWrap =
+        (id >= 0 && id < candidates_count && id < MAX_CANDIDATES_COUNT) ? id
+                                                                        : 0;
+    _highlightRect = _candidateRects[safeIdWrap];
+  } else {
+    const bool hasHeader =
+        (!IsInlinePreedit() && !_context.preedit.str.empty()) ||
+        !_context.aux.str.empty();
+    width -= (hasHeader ? _style.spacing : 0) + offsetX;
+  }
   // reposition if not left to right
   int first_cand_of_cols[MAX_CANDIDATES_COUNT] = {0};
   int offset_of_cols[MAX_CANDIDATES_COUNT] = {0};
@@ -494,7 +506,10 @@ void VHorizontalLayout::DoLayoutWithWrap(CDCHandle dc, PDWR pDWR) {
         _candidateCommentRects[i].OffsetRect(
             offset_of_cols[col_of_candidate[i]], 0);
       }
-      _highlightRect = _candidateRects[id];
+      const int safeIdRtl =
+          (id >= 0 && id < candidates_count && id < MAX_CANDIDATES_COUNT) ? id
+                                                                          : 0;
+      _highlightRect = _candidateRects[safeIdRtl];
       if (!IsInlinePreedit() && !_context.preedit.str.empty())
         _preeditRect.OffsetRect(
             _candidateRects[0].right + _style.spacing - _preeditRect.left, 0);
@@ -510,7 +525,9 @@ void VHorizontalLayout::DoLayoutWithWrap(CDCHandle dc, PDWR pDWR) {
     width = max(width, _style.min_width);
     height = max(height, _style.min_height);
   }
-  _highlightRect = _candidateRects[id];
+  const int safeIdFinal =
+      (id >= 0 && id < candidates_count && id < MAX_CANDIDATES_COUNT) ? id : 0;
+  _highlightRect = _candidateRects[safeIdFinal];
   UpdateStatusIconLayout(&width, &height);
   _contentSize.SetSize(width + 2 * offsetX, height + offsetY);
   _contentRect.SetRect(0, 0, _contentSize.cx, _contentSize.cy);
@@ -557,16 +574,16 @@ void VHorizontalLayout::DoLayoutWithWrap(CDCHandle dc, PDWR pDWR) {
             _roundInfo[i].IsBottomLeftNeedToRound = _style.inline_preedit;
         }
 
-        if (col_of_candidate[i] == col_cnt && col_cnt > 0 &&
+        if (i > 0 && col_of_candidate[i] == col_cnt && col_cnt > 0 &&
             col_of_candidate[i - 1] == (col_cnt - 1))
           _roundInfo[i].IsTopRightNeedToRound = true;
-        if (col_of_candidate[i] == 0 && col_cnt > 0 &&
-            col_of_candidate[i + 1] == 1)
+        if (i + 1 < candidates_count && col_of_candidate[i] == 0 &&
+            col_cnt > 0 && col_of_candidate[i + 1] == 1)
           _roundInfo[i].IsBottomLeftNeedToRound = _style.inline_preedit;
       }
     }
   } else {
-    for (auto i = 0; i < candidates_count; i++) {
+    for (auto i = 0; i < candidates_count && i < MAX_CANDIDATES_COUNT; i++) {
       _roundInfo[i].Hemispherical = _roundInfo[0].Hemispherical;
       if (_roundInfo[0].Hemispherical) {
         if (col_of_candidate[i] == 0) {
@@ -587,11 +604,11 @@ void VHorizontalLayout::DoLayoutWithWrap(CDCHandle dc, PDWR pDWR) {
           if (col_cnt == 0)
             _roundInfo[i].IsBottomRightNeedToRound = _style.inline_preedit;
         }
-        if (col_of_candidate[i] == col_cnt && col_cnt > 0 &&
+        if (i > 0 && col_of_candidate[i] == col_cnt && col_cnt > 0 &&
             col_of_candidate[i - 1] == (col_cnt - 1))
           _roundInfo[i].IsTopLeftNeedToRound = true;
-        if (col_of_candidate[i] == 0 && col_cnt > 0 &&
-            col_of_candidate[i + 1] == 1)
+        if (i + 1 < candidates_count && col_of_candidate[i] == 0 &&
+            col_cnt > 0 && col_of_candidate[i + 1] == 1)
           _roundInfo[i].IsBottomRightNeedToRound = _style.inline_preedit;
       }
     }

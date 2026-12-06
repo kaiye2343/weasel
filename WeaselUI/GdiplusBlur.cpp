@@ -31,6 +31,11 @@ void boxBlurH_4(BYTE* scl,
                 int r,
                 int bpp,
                 int stride) {
+  if (r <= 0 || w <= 2 * r || h <= 0) {
+    if (tcl != scl && w > 0 && h > 0 && stride > 0)
+      memcpy(tcl, scl, static_cast<size_t>(stride) * h);
+    return;
+  }
   float iarr = (float)(1. / ((LONGLONG)r + r + 1));
   for (int i = 0; i < h; ++i) {
     int ti1 = i * stride;
@@ -150,6 +155,11 @@ void boxBlurT_4(BYTE* scl,
                 int r,
                 int bpp,
                 int stride) {
+  if (r <= 0 || h <= 2 * r || w <= 0) {
+    if (tcl != scl && w > 0 && h > 0 && stride > 0)
+      memcpy(tcl, scl, static_cast<size_t>(stride) * h);
+    return;
+  }
   float iarr = (float)(1.0f / (r + r + 1.0f));
   for (int i = 0; i < w; ++i) {
     int ti1 = i * bpp;
@@ -319,9 +329,13 @@ void boxBlur_4(BYTE* scl,
                int bpp,
                int stride,
                int* colAcc) {
+  if (w <= 0 || h <= 0 || stride <= 0)
+    return;
+  rx = (std::max)(0, (std::min)(rx, (w - 1) / 2));
+  ry = (std::max)(0, (std::min)(ry, (h - 1) / 2));
   memcpy(tcl, scl, static_cast<size_t>(stride) * h);
   boxBlurH_4(tcl, scl, w, h, rx, bpp, stride);
-  if (colAcc && w > 0 && h > 2 * ry + 1 && ry >= 0 && bpp == 4 && stride >= w * 4)
+  if (colAcc && w > 0 && h > 2 * ry + 1 && ry > 0 && bpp == 4 && stride >= w * 4)
     boxBlurT_4_RowMajor(scl, tcl, w, h, ry, stride, colAcc);
   else
     boxBlurT_4(scl, tcl, w, h, ry, bpp, stride);
@@ -354,7 +368,7 @@ void gaussBlur_4(BYTE* scl,
 }
 
 void DoGaussianBlur(Gdiplus::Bitmap* img, float radiusX, float radiusY) {
-  if (img == 0 || (radiusX == 0.0f && radiusY == 0.0f))
+  if (img == 0 || (radiusX <= 0.0f && radiusY <= 0.0f))
     return;
 
   const int w = img->GetWidth();
@@ -362,13 +376,10 @@ void DoGaussianBlur(Gdiplus::Bitmap* img, float radiusX, float radiusY) {
   if (w <= 0 || h <= 0)
     return;
 
-  if (radiusX > w / 2) {
-    radiusX = (float)(w / 2);
-  }
-
-  if (radiusY > h / 2) {
-    radiusY = (float)(h / 2);
-  }
+  radiusX = (std::max)(0.0f, (std::min)(radiusX, (float)(w / 2)));
+  radiusY = (std::max)(0.0f, (std::min)(radiusY, (float)(h / 2)));
+  if (radiusX <= 0.0f && radiusY <= 0.0f)
+    return;
 
   Gdiplus::BitmapData bitmapData1;
   Gdiplus::Rect rect(0, 0, w, h);

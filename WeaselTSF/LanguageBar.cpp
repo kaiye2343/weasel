@@ -1,4 +1,4 @@
-#include "stdafx.h"
+﻿#include "stdafx.h"
 #include <resource.h>
 #include <thread>
 #include <shellapi.h>
@@ -55,11 +55,11 @@ static bool explore(const std::wstring& path) {
                                   NULL, SW_SHOWNORMAL) > 32;
 }
 
-CLangBarItemButton::CLangBarItemButton(com_ptr<WeaselTSF> pTextService,
+CLangBarItemButton::CLangBarItemButton(WeaselTSF* pTextService,
                                        REFGUID guid,
                                        weasel::UIStyle& style)
     : _status(0),
-      _style(style),
+      _pStyle(&style),
       _current_schema_zhung_icon(),
       _current_schema_ascii_icon() {
   DllAddRef();
@@ -94,28 +94,32 @@ STDMETHODIMP CLangBarItemButton::QueryInterface(REFIID riid, void** ppvObject) {
 }
 
 STDMETHODIMP_(ULONG) CLangBarItemButton::AddRef() {
-  return ++_cRef;
+  return static_cast<ULONG>(InterlockedIncrement(&_cRef));
 }
 
 STDMETHODIMP_(ULONG) CLangBarItemButton::Release() {
-  LONG cr = --_cRef;
-  assert(_cRef >= 0);
-  if (_cRef == 0)
+  LONG cr = InterlockedDecrement(&_cRef);
+  assert(cr >= 0);
+  if (cr == 0)
     delete this;
-  return cr;
+  return static_cast<ULONG>(cr);
 }
 
 STDMETHODIMP CLangBarItemButton::GetInfo(TF_LANGBARITEMINFO* pInfo) {
+  if (!pInfo)
+    return E_INVALIDARG;
   pInfo->clsidService = c_clsidTextService;
   pInfo->guidItem = _guid;
   pInfo->dwStyle = TF_LBI_STYLE_BTN_BUTTON | TF_LBI_STYLE_BTN_MENU |
                    TF_LBI_STYLE_SHOWNINTRAY;
   pInfo->ulSort = 1;
-  lstrcpyW(pInfo->szDescription, L"WeaselTSF Button");
+  wcsncpy_s(pInfo->szDescription, L"WeaselTSF Button", _TRUNCATE);
   return S_OK;
 }
 
 STDMETHODIMP CLangBarItemButton::GetStatus(DWORD* pdwStatus) {
+  if (!pdwStatus)
+    return E_INVALIDARG;
   *pdwStatus = _status;
   return S_OK;
 }
@@ -141,6 +145,8 @@ static LANGID GetActiveProfileLangId() {
 }
 
 STDMETHODIMP CLangBarItemButton::GetTooltipString(BSTR* pbstrToolTip) {
+  if (!pbstrToolTip)
+    return E_INVALIDARG;
   LANGID langid = get_language_id();
   if (langid == TEXTSERVICE_LANGID_HANS) {
     *pbstrToolTip = SysAllocString(L"左键切换模式，右键打开菜单");
@@ -157,6 +163,9 @@ STDMETHODIMP CLangBarItemButton::GetTooltipString(BSTR* pbstrToolTip) {
 STDMETHODIMP CLangBarItemButton::OnClick(TfLBIClick click,
                                          POINT pt,
                                          const RECT* prcArea) {
+  (void)prcArea;
+  if (!_pTextService)
+    return S_OK;
   if (click == TF_LBI_CLK_LEFT) {
     _pTextService->_HandleLangBarMenuSelect(
         ascii_mode ? ID_WEASELTRAY_DISABLE_ASCII : ID_WEASELTRAY_ENABLE_ASCII);
@@ -177,49 +186,65 @@ STDMETHODIMP CLangBarItemButton::OnClick(TfLBIClick click,
       } else {
         menu = LoadMenuW(g_hInst, MAKEINTRESOURCE(IDR_MENU_POPUP));
       }
-      HMENU popupMenu = GetSubMenu(menu, 0);
-      UINT wID = TrackPopupMenuEx(
-          popupMenu, TPM_NONOTIFY | TPM_RETURNCMD | TPM_HORPOSANIMATION, pt.x,
-          pt.y, hwnd, NULL);
-      DestroyMenu(menu);
-      _pTextService->_HandleLangBarMenuSelect(wID);
+      if (menu) {
+        HMENU popupMenu = GetSubMenu(menu, 0);
+        UINT wID = TrackPopupMenuEx(
+            popupMenu, TPM_NONOTIFY | TPM_RETURNCMD | TPM_HORPOSANIMATION,
+            pt.x, pt.y, hwnd, NULL);
+        DestroyMenu(menu);
+        if (wID != 0 && _pTextService)
+          _pTextService->_HandleLangBarMenuSelect(wID);
+      }
     }
   }
   return S_OK;
 }
 
 STDMETHODIMP CLangBarItemButton::InitMenu(ITfMenu* pMenu) {
+  if (!pMenu)
+    return E_INVALIDARG;
   HMENU menu = LoadMenuW(g_hInst, MAKEINTRESOURCE(IDR_MENU_POPUP));
+  if (!menu)
+    return E_FAIL;
   HMENU popupMenu = GetSubMenu(menu, 0);
-  HMENU2ITfMenu(popupMenu, pMenu);
+  if (popupMenu)
+    HMENU2ITfMenu(popupMenu, pMenu);
   DestroyMenu(menu);
   return S_OK;
 }
 
 STDMETHODIMP CLangBarItemButton::OnMenuSelect(UINT wID) {
-  _pTextService->_HandleLangBarMenuSelect(wID);
+  if (_pTextService)
+    _pTextService->_HandleLangBarMenuSelect(wID);
   return S_OK;
 }
 
 STDMETHODIMP CLangBarItemButton::GetIcon(HICON* phIcon) {
+  if (!phIcon)
+    return E_INVALIDARG;
+  *phIcon = NULL;
+  const std::wstring asciiIcon =
+      _pStyle ? _pStyle->current_ascii_icon : _current_schema_ascii_icon;
+  const std::wstring zhungIcon =
+      _pStyle ? _pStyle->current_zhung_icon : _current_schema_zhung_icon;
   if (ascii_mode) {
-    if (_style.current_ascii_icon.empty())
+    if (asciiIcon.empty())
       *phIcon = (HICON)LoadImageW(g_hInst, MAKEINTRESOURCEW(IDI_EN), IMAGE_ICON,
                                   GetSystemMetrics(SM_CXSMICON),
                                   GetSystemMetrics(SM_CYSMICON), LR_SHARED);
     else
       *phIcon =
-          (HICON)LoadImageW(NULL, _style.current_ascii_icon.c_str(), IMAGE_ICON,
+          (HICON)LoadImageW(NULL, asciiIcon.c_str(), IMAGE_ICON,
                             GetSystemMetrics(SM_CXSMICON),
                             GetSystemMetrics(SM_CYSMICON), LR_LOADFROMFILE);
   } else {
-    if (_style.current_zhung_icon.empty())
+    if (zhungIcon.empty())
       *phIcon = (HICON)LoadImageW(g_hInst, MAKEINTRESOURCEW(IDI_ZH), IMAGE_ICON,
                                   GetSystemMetrics(SM_CXSMICON),
                                   GetSystemMetrics(SM_CYSMICON), LR_SHARED);
     else
       *phIcon =
-          (HICON)LoadImageW(NULL, _style.current_zhung_icon.c_str(), IMAGE_ICON,
+          (HICON)LoadImageW(NULL, zhungIcon.c_str(), IMAGE_ICON,
                             GetSystemMetrics(SM_CXSMICON),
                             GetSystemMetrics(SM_CYSMICON), LR_LOADFROMFILE);
   }
@@ -227,6 +252,8 @@ STDMETHODIMP CLangBarItemButton::GetIcon(HICON* phIcon) {
 }
 
 STDMETHODIMP CLangBarItemButton::GetText(BSTR* pbstrText) {
+  if (!pbstrText)
+    return E_INVALIDARG;
   *pbstrText = SysAllocString(L"WeaselTSF Button");
   return (*pbstrText == NULL) ? E_OUTOFMEMORY : S_OK;
 }
@@ -234,6 +261,8 @@ STDMETHODIMP CLangBarItemButton::GetText(BSTR* pbstrText) {
 STDMETHODIMP CLangBarItemButton::AdviseSink(REFIID riid,
                                             IUnknown* punk,
                                             DWORD* pdwCookie) {
+  if (!punk || !pdwCookie)
+    return E_INVALIDARG;
   if (!IsEqualIID(riid, IID_ITfLangBarItemSink))
     return CONNECT_E_CANNOTCONNECT;
   if (_pLangBarItemSink != NULL)
@@ -259,11 +288,13 @@ void CLangBarItemButton::UpdateWeaselStatus(weasel::Status stat) {
   if (stat.ascii_mode != ascii_mode) {
     ascii_mode = stat.ascii_mode;
   }
-  if (_current_schema_zhung_icon != _style.current_zhung_icon) {
-    _current_schema_zhung_icon = _style.current_zhung_icon;
-  }
-  if (_current_schema_ascii_icon != _style.current_ascii_icon) {
-    _current_schema_ascii_icon = _style.current_ascii_icon;
+  if (_pStyle) {
+    if (_current_schema_zhung_icon != _pStyle->current_zhung_icon) {
+      _current_schema_zhung_icon = _pStyle->current_zhung_icon;
+    }
+    if (_current_schema_ascii_icon != _pStyle->current_ascii_icon) {
+      _current_schema_ascii_icon = _pStyle->current_ascii_icon;
+    }
   }
   if (_pLangBarItemSink) {
     _pLangBarItemSink->OnUpdate(TF_LBI_STATUS | TF_LBI_ICON);
@@ -306,11 +337,18 @@ void WeaselTSF::_HandleLangBarMenuSelect(UINT wID) {
       if (RegGetStringValue(HKEY_LOCAL_MACHINE, GetWeaselRegName(),
                             L"WeaselRoot", dir) == ERROR_SUCCESS) {
         if (wID == ID_WEASELTRAY_RERUN_SERVICE) {
-          std::thread th([dir]() {
-            ShellExecuteW(NULL, L"open", (dir + L"\\start_service.bat").c_str(),
-                          NULL, dir.c_str(), SW_HIDE);
-          });
-          th.detach();
+          const std::wstring exe = dir + L"\\WeaselServer.exe";
+          std::wstring cmd = L"\"" + exe + L"\"";
+          STARTUPINFOW si = {};
+          si.cb = sizeof(si);
+          PROCESS_INFORMATION pi = {};
+          if (CreateProcessW(exe.c_str(), cmd.data(), NULL, NULL, FALSE,
+                             CREATE_NO_WINDOW, NULL, dir.c_str(), &si, &pi)) {
+            if (pi.hThread)
+              CloseHandle(pi.hThread);
+            if (pi.hProcess)
+              CloseHandle(pi.hProcess);
+          }
         } else
           explore(dir);
       }
@@ -374,14 +412,16 @@ BOOL WeaselTSF::_InitLanguageBar() {
   com_ptr<ITfLangBarItemMgr> pLangBarItemMgr;
   BOOL fRet = FALSE;
 
-  if (_pThreadMgr->QueryInterface(&pLangBarItemMgr) != S_OK)
+  if (!_pThreadMgr || _pThreadMgr->QueryInterface(&pLangBarItemMgr) != S_OK)
     return FALSE;
 
-  if ((_pLangBarButton = new CLangBarItemButton(this, GUID_LBI_INPUTMODE,
-                                                _cand->style())) == NULL)
+  _pLangBarButton.Attach(
+      new CLangBarItemButton(this, GUID_LBI_INPUTMODE, _cand->style()));
+  if (_pLangBarButton == NULL)
     return FALSE;
 
   if (pLangBarItemMgr->AddItem(_pLangBarButton) != S_OK) {
+    _pLangBarButton->DetachTextService();
     _pLangBarButton = NULL;
     return FALSE;
   }
@@ -398,7 +438,8 @@ void WeaselTSF::_UninitLanguageBar() {
   if (_pLangBarButton == NULL)
     return;
 
-  if (_pThreadMgr->QueryInterface(&pLangBarItemMgr) == S_OK) {
+  _pLangBarButton->DetachTextService();
+  if (_pThreadMgr && _pThreadMgr->QueryInterface(&pLangBarItemMgr) == S_OK) {
     pLangBarItemMgr->RemoveItem(_pLangBarButton);
   }
 
@@ -408,7 +449,7 @@ void WeaselTSF::_UninitLanguageBar() {
 void WeaselTSF::_UpdateLanguageBar(weasel::Status stat) {
   if (!_pLangBarButton)
     return;
-  DWORD flags;
+  DWORD flags = 0;
   _GetCompartmentDWORD(flags, GUID_COMPARTMENT_KEYBOARD_INPUTMODE_CONVERSION);
   if (stat.ascii_mode)
     flags &= (~TF_CONVERSIONMODE_NATIVE);

@@ -101,6 +101,8 @@ HRESULT DirectWriteResources::InitResources(const wstring& label_font_face,
     vector<wstring> fontFaceStrVector;
     // text font text format set up
     fontFaceStrVector = ws_split(fontface, L",");
+    if (fontFaceStrVector.empty())
+      fontFaceStrVector.push_back(L"");
     // setup weight and style by the first unit of fontface setting string
     _ParseFontFace(fontface, fontWeight, fontStyle);
     fontFaceStrVector[0] =
@@ -263,7 +265,10 @@ void DirectWriteResources::_SetFontFallback(
       firstWstr = L"0";
       lastWstr = L"10ffff";
     }
-    UINT first = GetValue(firstWstr, 0), last = GetValue(lastWstr, 0x10ffff);
+    UINT first = (std::min)(GetValue(firstWstr, 0), 0x10ffffU);
+    UINT last = (std::min)(GetValue(lastWstr, 0x10ffff), 0x10ffffU);
+    if (first > last)
+      std::swap(first, last);
     DWRITE_UNICODE_RANGE range = {first, last};
     const WCHAR* familys = {_fontFaceWstr.c_str()};
     HR(pFontFallbackBuilder->AddMapping(&range, 1, &familys, 1));

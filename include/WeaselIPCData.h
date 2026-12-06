@@ -1,4 +1,4 @@
-#pragma once
+﻿#pragma once
 
 #include <string>
 #include <vector>
@@ -82,6 +82,7 @@ struct CandidateInfo {
     is_last_page = false;
     candies.clear();
     labels.clear();
+    comments.clear();
   }
   bool empty() const { return candies.empty(); }
   bool operator==(const CandidateInfo& ci) const {

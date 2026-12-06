@@ -114,7 +114,8 @@ void weasel::VerticalLayout::DoLayout(CDCHandle dc, PDWR pDWR) {
     bool cmtFontNotTrans =
         (i == id && (_style.hilited_comment_text_color & 0xff000000)) ||
         (i != id && (_style.comment_text_color & 0xff000000));
-    if (!comments.at(i).str.empty() && cmtFontValid && cmtFontNotTrans) {
+    if (i < static_cast<int>(comments.size()) && !comments.at(i).str.empty() &&
+        cmtFontValid && cmtFontNotTrans) {
       w += space;
       comment_shift_width = max(comment_shift_width, w);
 
@@ -189,7 +190,9 @@ void weasel::VerticalLayout::DoLayout(CDCHandle dc, PDWR pDWR) {
   }
 
   /* Trim the last spacing if no candidates */
-  if (candidates_count == 0)
+  if (candidates_count == 0 &&
+      ((!IsInlinePreedit() && !_context.preedit.str.empty()) ||
+       !_context.aux.str.empty()))
     height -= _style.spacing;
 
   height += real_margin_y;
@@ -211,8 +214,9 @@ void weasel::VerticalLayout::DoLayout(CDCHandle dc, PDWR pDWR) {
   _contentSize.SetSize(width + offsetX * 2, height + offsetY * 2);
 
   /* Highlighted Candidate */
-
-  _highlightRect = _candidateRects[id];
+  const int safeId =
+      (id >= 0 && id < candidates_count && id < MAX_CANDIDATES_COUNT) ? id : 0;
+  _highlightRect = _candidateRects[safeId];
   // calc page indicator
   if (page_en && candidates_count && !_style.inline_preedit) {
     int _prex = _contentSize.cx - offsetX - real_margin_x +

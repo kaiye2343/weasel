@@ -32,12 +32,16 @@ WeaselTSF::WeaselTSF() {
 
   _fCUASWorkaroundTested = _fCUASWorkaroundEnabled = FALSE;
 
-  _cand = new CCandidateList(this);
+  _cand.Attach(new CCandidateList(this));
 
   DllAddRef();
 }
 
 WeaselTSF::~WeaselTSF() {
+  if (_pLangBarButton)
+    _pLangBarButton->DetachTextService();
+  if (_cand)
+    _cand->DetachTextService();
   DllRelease();
 }
 
@@ -77,18 +81,18 @@ STDMETHODIMP WeaselTSF::QueryInterface(REFIID riid, void** ppvObject) {
 }
 
 STDMETHODIMP_(ULONG) WeaselTSF::AddRef() {
-  return ++_cRef;
+  return static_cast<ULONG>(InterlockedIncrement(&_cRef));
 }
 
 STDMETHODIMP_(ULONG) WeaselTSF::Release() {
-  LONG cr = --_cRef;
+  LONG cr = InterlockedDecrement(&_cRef);
 
-  assert(_cRef >= 0);
+  assert(cr >= 0);
 
-  if (_cRef == 0)
+  if (cr == 0)
     delete this;
 
-  return cr;
+  return static_cast<ULONG>(cr);
 }
 
 STDMETHODIMP WeaselTSF::Activate(ITfThreadMgr* pThreadMgr,
@@ -110,13 +114,19 @@ STDMETHODIMP WeaselTSF::Deactivate() {
 
   _UninitCompartment();
 
-  _UninitThreadMgrEventSink();
+  _UninitThreadFocusSink();
+
+  _pComposition = nullptr;
+  _pEditSessionContext = nullptr;
+  _hasPendingUI = false;
+  _pendingUIContext.reset();
 
   _pThreadMgr = NULL;
 
   _tfClientId = TF_CLIENTID_NULL;
 
-  _cand->DestroyAll();
+  if (_cand)
+    _cand->DestroyAll();
 
   return S_OK;
 }
@@ -199,11 +209,13 @@ BOOL WeaselTSF::_InitThreadFocusSink() {
   return TRUE;
 }
 void WeaselTSF::_UninitThreadFocusSink() {
+  if (!_pThreadMgr || _dwThreadFocusSinkCookie == TF_INVALID_COOKIE)
+    return;
   com_ptr<ITfSource> pSource;
-  if (FAILED(_pThreadMgr->QueryInterface(&pSource)))
-    return;
-  if (FAILED(pSource->UnadviseSink(_dwThreadFocusSinkCookie)))
-    return;
+  if (SUCCEEDED(_pThreadMgr->QueryInterface(&pSource)) && pSource) {
+    pSource->UnadviseSink(_dwThreadFocusSinkCookie);
+  }
+  _dwThreadFocusSinkCookie = TF_INVALID_COOKIE;
 }
 
 STDMETHODIMP WeaselTSF::OnActivated(REFCLSID clsid,
@@ -234,49 +246,55 @@ void WeaselTSF::_Reconnect() {
   }
 }
 
-static unsigned int retry = 0;
-
 bool WeaselTSF::_EnsureServerConnected() {
   if (!m_client.Echo()) {
     _Reconnect();
-    retry++;
-    if (retry >= 6) {
-      HANDLE hMutex = CreateMutex(NULL, TRUE, L"WeaselDeployerExclusiveMutex");
+    _reconnectRetry++;
+    if (_reconnectRetry >= 6) {
+      HANDLE hMutex = CreateMutexW(NULL, FALSE, L"WeaselDeployerExclusiveMutex");
+      const DWORD mutexErr = GetLastError();
       const auto count_server_process = []() -> int {
         int count = 0;
         HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
         if (snap == INVALID_HANDLE_VALUE)
           return 0;
-        PROCESSENTRY32 pe;
+        PROCESSENTRY32W pe = {};
         pe.dwSize = sizeof(pe);
-        if (Process32First(snap, &pe)) {
+        if (Process32FirstW(snap, &pe)) {
           do {
             if (_wcsicmp(pe.szExeFile, L"WeaselServer.exe") == 0)
               count++;
-          } while (Process32Next(snap, &pe));
+          } while (Process32NextW(snap, &pe));
         }
         CloseHandle(snap);
         return count;
       };
-      if (!m_client.Echo() && GetLastError() != ERROR_ALREADY_EXISTS &&
+      if (!m_client.Echo() && mutexErr != ERROR_ALREADY_EXISTS &&
           !count_server_process()) {
-        std::wstring dir = _GetRootDir();
-        std::thread th([dir, this]() {
-          ShellExecuteW(NULL, L"open", (dir + L"\\start_service.bat").c_str(),
-                        NULL, dir.c_str(), SW_HIDE);
-          // wait 500ms, then reconnect
-          std::this_thread::sleep_for(std::chrono::milliseconds(500));
-          _Reconnect();
-        });
-        th.detach();
+        const std::wstring dir = _GetRootDir();
+        if (!dir.empty()) {
+          const std::wstring exe = dir + L"\\WeaselServer.exe";
+          std::wstring cmd = L"\"" + exe + L"\"";
+          STARTUPINFOW si = {};
+          si.cb = sizeof(si);
+          PROCESS_INFORMATION pi = {};
+          if (CreateProcessW(exe.c_str(), cmd.data(), NULL, NULL, FALSE,
+                             CREATE_NO_WINDOW, NULL, dir.c_str(), &si, &pi)) {
+            if (pi.hThread)
+              CloseHandle(pi.hThread);
+            if (pi.hProcess)
+              CloseHandle(pi.hProcess);
+          }
+        }
       }
       if (hMutex) {
         CloseHandle(hMutex);
       }
-      retry = 0;
+      _reconnectRetry = 0;
     }
     return (m_client.Echo() != 0);
   } else {
+    _reconnectRetry = 0;
     return true;
   }
 }

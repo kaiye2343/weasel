@@ -1,4 +1,4 @@
-#include "stdafx.h"
+﻿#include "stdafx.h"
 #include "HorizontalLayout.h"
 
 using namespace weasel;
@@ -150,7 +150,10 @@ void HorizontalLayout::DoLayout(CDCHandle dc, PDWR pDWR) {
     }
     height -= offsetY;
   } else {
-    height -= _style.spacing + offsetY;
+    const bool hasHeader =
+        (!IsInlinePreedit() && !_context.preedit.str.empty()) ||
+        !_context.aux.str.empty();
+    height -= (hasHeader ? _style.spacing : 0) + offsetY;
     width += _style.hilite_spacing + _style.border;
   }
 
@@ -170,7 +173,9 @@ void HorizontalLayout::DoLayout(CDCHandle dc, PDWR pDWR) {
         _candidateRects[i].right = width - real_margin_x;
     }
   }
-  _highlightRect = _candidateRects[id];
+  const int safeId =
+      (id >= 0 && id < candidates_count && id < MAX_CANDIDATES_COUNT) ? id : 0;
+  _highlightRect = _candidateRects[safeId];
   UpdateStatusIconLayout(&width, &height);
   _contentSize.SetSize(width + offsetX, height + 2 * offsetY);
   _contentRect.SetRect(0, 0, _contentSize.cx, _contentSize.cy);

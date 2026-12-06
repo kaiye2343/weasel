@@ -186,6 +186,19 @@ class WeaselTSF : public ITfTextInputProcessorEx,
   void _EnableLanguageBar(BOOL enable);
 
   BOOL _InsertText(com_ptr<ITfContext> pContext, const std::wstring& ext);
+  BOOL _StartCompositionSync(TfEditCookie ec,
+                             ITfContext* pContext,
+                             BOOL fCUASWorkaroundEnabled);
+  void _EndCompositionSync(TfEditCookie ec,
+                           ITfContext* pContext,
+                           BOOL clear,
+                           BOOL endUI = TRUE);
+  BOOL _ShowInlinePreeditSync(TfEditCookie ec,
+                              ITfContext* pContext,
+                              const std::shared_ptr<weasel::Context>& context);
+  BOOL _InsertTextSync(TfEditCookie ec,
+                       ITfContext* pContext,
+                       const std::wstring& ext);
 
   void _DeleteCandidateList();
 
@@ -241,4 +254,8 @@ class WeaselTSF : public ITfTextInputProcessorEx,
   std::shared_ptr<weasel::Context> _pendingUIContext;
   weasel::Status _pendingUIStatus;
   bool _hasPendingUI = false;
+  unsigned int _reconnectRetry = 0;
+  weasel::KeyEvent _prevKeyEvent{};
+  BOOL _prevfEaten = FALSE;
+  int _keyCountToSimulate = 0;
 };

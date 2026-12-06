@@ -22,51 +22,68 @@ class CStartCompositionEditSession : public CEditSession {
 };
 
 STDMETHODIMP CStartCompositionEditSession::DoEditSession(TfEditCookie ec) {
-  HRESULT hr = E_FAIL;
+  if (!_pTextService || !_pContext)
+    return E_FAIL;
+  if (!_pTextService->_StartCompositionSync(ec, _pContext,
+                                            _fCUASWorkaroundEnabled))
+    return E_FAIL;
+  if (!_pTextService->_UpdateCompositionWindow(_pContext)) {
+    _pTextService->_FlushPendingUI();
+  }
+  return S_OK;
+}
+
+BOOL WeaselTSF::_StartCompositionSync(TfEditCookie ec,
+                                      ITfContext* pContext,
+                                      BOOL fCUASWorkaroundEnabled) {
+  (void)fCUASWorkaroundEnabled;
+  if (!pContext)
+    return FALSE;
+  _cand->StartUI();
+
   com_ptr<ITfInsertAtSelection> pInsertAtSelection;
   com_ptr<ITfRange> pRangeComposition;
-  if (_pContext->QueryInterface(IID_ITfInsertAtSelection,
-                                (LPVOID*)&pInsertAtSelection) != S_OK)
-    return hr;
+  if (pContext->QueryInterface(IID_ITfInsertAtSelection,
+                               (LPVOID*)&pInsertAtSelection) != S_OK ||
+      !pInsertAtSelection)
+    return FALSE;
   if (pInsertAtSelection->InsertTextAtSelection(ec, TF_IAS_QUERYONLY, NULL, 0,
-                                                &pRangeComposition) != S_OK)
-    return hr;
+                                                &pRangeComposition) != S_OK ||
+      !pRangeComposition)
+    return FALSE;
 
   com_ptr<ITfContextComposition> pContextComposition;
   com_ptr<ITfComposition> pComposition;
-  if (_pContext->QueryInterface(IID_ITfContextComposition,
-                                (LPVOID*)&pContextComposition) != S_OK)
-    return hr;
+  if (pContext->QueryInterface(IID_ITfContextComposition,
+                               (LPVOID*)&pContextComposition) != S_OK ||
+      !pContextComposition)
+    return FALSE;
   if ((pContextComposition->StartComposition(
-           ec, pRangeComposition, _pTextService, &pComposition) == S_OK) &&
+           ec, pRangeComposition, this, &pComposition) == S_OK) &&
       (pComposition != NULL)) {
-    _pTextService->_SetComposition(pComposition);
+    _SetComposition(pComposition);
 
-    /* set selection */
-    TF_SELECTION tfSelection;
+    TF_SELECTION tfSelection = {};
     pRangeComposition->Collapse(ec, TF_ANCHOR_END);
     tfSelection.range = pRangeComposition;
     tfSelection.style.ase = TF_AE_NONE;
     tfSelection.style.fInterimChar = FALSE;
-    _pContext->SetSelection(ec, 1, &tfSelection);
-
-    // The old composition's range is still visible while its asynchronous
-    // end session is pending. Position only after the new composition has
-    // actually been created, not from the response handler's stale range.
-    _pTextService->_UpdateCompositionWindow(_pContext);
+    pContext->SetSelection(ec, 1, &tfSelection);
+    return TRUE;
   }
-
-  return hr;
+  return FALSE;
 }
 
 void WeaselTSF::_StartComposition(com_ptr<ITfContext> pContext,
                                   BOOL fCUASWorkaroundEnabled) {
+  if (!pContext)
+    return;
   com_ptr<CStartCompositionEditSession> pStartCompositionEditSession;
   pStartCompositionEditSession.Attach(
       new CStartCompositionEditSession(this, pContext, fCUASWorkaroundEnabled));
   _cand->StartUI();
   if (pStartCompositionEditSession != nullptr) {
-    HRESULT hr;
+    HRESULT hr = E_FAIL;
     pContext->RequestEditSession(_tfClientId, pStartCompositionEditSession,
                                  TF_ES_ASYNCDONTCARE | TF_ES_READWRITE, &hr);
   }
@@ -116,20 +133,45 @@ STDMETHODIMP CEndCompositionEditSession::DoEditSession(TfEditCookie ec) {
   return S_OK;
 }
 
+void WeaselTSF::_EndCompositionSync(TfEditCookie ec,
+                                    ITfContext* pContext,
+                                    BOOL clear,
+                                    BOOL endUI) {
+  com_ptr<ITfComposition> pComposition = _pComposition;
+  if (endUI)
+    _cand->EndUI();
+  if (!pComposition || !pContext)
+    return;
+
+  _ClearCompositionDisplayAttributes(ec, pContext);
+
+  com_ptr<ITfRange> pCompositionRange;
+  if (clear && pComposition->GetRange(&pCompositionRange) == S_OK &&
+      pCompositionRange != nullptr) {
+    pCompositionRange->SetText(ec, 0, L"", 0);
+  }
+
+  if (_IsCurrentComposition(pComposition))
+    _FinalizeComposition();
+  pComposition->EndComposition(ec);
+}
+
 void WeaselTSF::_EndComposition(com_ptr<ITfContext> pContext,
                                 BOOL clear,
                                 BOOL endUI) {
-  CEndCompositionEditSession* pEditSession;
-  HRESULT hr;
   com_ptr<ITfComposition> pComposition = _pComposition;
 
   if (endUI)
     _cand->EndUI();
-  if ((pEditSession = new CEndCompositionEditSession(
-           this, pContext, pComposition, clear)) != NULL) {
+  if (!pContext)
+    return;
+  com_ptr<CEndCompositionEditSession> pEditSession;
+  pEditSession.Attach(
+      new CEndCompositionEditSession(this, pContext, pComposition, clear));
+  if (pEditSession != nullptr) {
+    HRESULT hr = E_FAIL;
     pContext->RequestEditSession(_tfClientId, pEditSession,
                                  TF_ES_ASYNCDONTCARE | TF_ES_READWRITE, &hr);
-    pEditSession->Release();
   }
 }
 
@@ -166,11 +208,17 @@ STDMETHODIMP CGetTextExtentEditSession::DoEditSession(TfEditCookie ec) {
   ULONG nSelection = 0;
 
   if (FAILED(_pContext->QueryInterface(IID_ITfInsertAtSelection,
-                                       (LPVOID*)&pInsertAtSelection)))
+                                       (LPVOID*)&pInsertAtSelection))) {
+    if (_pTextService)
+      _pTextService->_FlushPendingUI();
     return E_FAIL;
+  }
   if (FAILED(_pContext->GetSelection(ec, TF_DEFAULT_SELECTION, 1, &selection,
-                                     &nSelection)))
+                                     &nSelection))) {
+    if (_pTextService)
+      _pTextService->_FlushPendingUI();
     return E_FAIL;
+  }
   com_ptr<ITfRange> pSelectionRange;
   pSelectionRange.Attach(selection.range);
 
@@ -224,14 +272,26 @@ STDMETHODIMP CGetTextExtentEditSession::DoEditSession(TfEditCookie ec) {
       }
     }
     _pTextService->_SetCompositionPosition(rc);
+  } else if (_pTextService) {
+    POINT pt = {};
+    HWND hwnd = GetForegroundWindow();
+    if (hwnd && ::GetCaretPos(&pt) && ::ClientToScreen(hwnd, &pt) &&
+        (pt.x != 0 || pt.y != 0)) {
+      RECT fallbackRc = {pt.x, pt.y, pt.x + 2, pt.y + 20};
+      _pTextService->_SetCompositionPosition(fallbackRc);
+    } else {
+      _pTextService->_FlushPendingUI();
+    }
   }
   return S_OK;
 }
 
 /* Composition Window Handling */
 BOOL WeaselTSF::_UpdateCompositionWindow(com_ptr<ITfContext> pContext) {
+  if (!pContext)
+    return FALSE;
   com_ptr<ITfContextView> pContextView;
-  if (pContext->GetActiveView(&pContextView) != S_OK)
+  if (pContext->GetActiveView(&pContextView) != S_OK || !pContextView)
     return FALSE;
   com_ptr<CGetTextExtentEditSession> pEditSession;
   pEditSession.Attach(
@@ -240,10 +300,10 @@ BOOL WeaselTSF::_UpdateCompositionWindow(com_ptr<ITfContext> pContext) {
   if (pEditSession == NULL) {
     return FALSE;
   }
-  HRESULT hr;
-  pContext->RequestEditSession(_tfClientId, pEditSession,
-                               TF_ES_ASYNCDONTCARE | TF_ES_READ, &hr);
-  return SUCCEEDED(hr);
+  HRESULT hr = E_FAIL;
+  HRESULT reqHr = pContext->RequestEditSession(
+      _tfClientId, pEditSession, TF_ES_ASYNCDONTCARE | TF_ES_READ, &hr);
+  return SUCCEEDED(reqHr) && SUCCEEDED(hr);
 }
 
 void WeaselTSF::_SetCompositionPosition(const RECT& rc) {
@@ -253,12 +313,8 @@ void WeaselTSF::_SetCompositionPosition(const RECT& rc) {
     _fCUASWorkaroundTested = TRUE;
     if (rc.top == rc.bottom) {
       _fCUASWorkaroundEnabled = TRUE;
-      return;
     }
   }
-  RECT _rc;
-  _rc.left = _rc.right = rc.left;
-  _rc.top = _rc.bottom = rc.bottom;
   m_client.UpdateInputPosition(rc);
   _cand->UpdateInputPosition(rc);
   _FlushPendingUI();
@@ -334,14 +390,55 @@ STDMETHODIMP CInlinePreeditEditSession::DoEditSession(TfEditCookie ec) {
   return S_OK;
 }
 
+BOOL WeaselTSF::_ShowInlinePreeditSync(
+    TfEditCookie ec,
+    ITfContext* pContext,
+    const std::shared_ptr<weasel::Context>& context) {
+  if (!pContext || !context || !_pComposition)
+    return FALSE;
+  const std::wstring& preedit = context->preedit.str;
+  com_ptr<ITfRange> pRangeComposition;
+  if (_pComposition->GetRange(&pRangeComposition) != S_OK || !pRangeComposition)
+    return FALSE;
+  if (pRangeComposition->SetText(ec, 0, preedit.c_str(),
+                                 static_cast<LONG>(preedit.length())) != S_OK)
+    return FALSE;
+
+  int sel_cursor = -1;
+  for (size_t i = 0; i < context->preedit.attributes.size(); i++) {
+    if (context->preedit.attributes.at(i).type == weasel::HIGHLIGHTED) {
+      sel_cursor = context->preedit.attributes.at(i).range.cursor;
+      break;
+    }
+  }
+
+  _SetCompositionDisplayAttributes(ec, pContext, pRangeComposition);
+
+  LONG cch = 0;
+  TF_SELECTION tfSelection = {};
+  if (sel_cursor < 0) {
+    pRangeComposition->Collapse(ec, TF_ANCHOR_END);
+  } else {
+    pRangeComposition->Collapse(ec, TF_ANCHOR_START);
+    pRangeComposition->ShiftStart(ec, sel_cursor, &cch, NULL);
+  }
+  tfSelection.range = pRangeComposition;
+  tfSelection.style.ase = TF_AE_NONE;
+  tfSelection.style.fInterimChar = FALSE;
+  pContext->SetSelection(ec, 1, &tfSelection);
+  return TRUE;
+}
+
 BOOL WeaselTSF::_ShowInlinePreedit(
     com_ptr<ITfContext> pContext,
     const std::shared_ptr<weasel::Context> context) {
+  if (!pContext)
+    return FALSE;
   com_ptr<CInlinePreeditEditSession> pEditSession;
   pEditSession.Attach(
       new CInlinePreeditEditSession(this, pContext, _pComposition, context));
   if (pEditSession != NULL) {
-    HRESULT hr;
+    HRESULT hr = E_FAIL;
     pContext->RequestEditSession(_tfClientId, pEditSession,
                                  TF_ES_ASYNCDONTCARE | TF_ES_READWRITE, &hr);
   }
@@ -393,23 +490,58 @@ STDMETHODIMP CInsertTextEditSession::DoEditSession(TfEditCookie ec) {
   return hRet;
 }
 
+BOOL WeaselTSF::_InsertTextSync(TfEditCookie ec,
+                                ITfContext* pContext,
+                                const std::wstring& text) {
+  if (!pContext)
+    return FALSE;
+  com_ptr<ITfRange> pRange;
+  if (_pComposition != nullptr && SUCCEEDED(_pComposition->GetRange(&pRange)) &&
+      pRange != nullptr) {
+    if (FAILED(pRange->SetText(ec, 0, text.c_str(),
+                               static_cast<LONG>(text.length()))))
+      return FALSE;
+  } else {
+    com_ptr<ITfInsertAtSelection> pInsertAtSelection;
+    if (FAILED(pContext->QueryInterface(IID_ITfInsertAtSelection,
+                                        (LPVOID*)&pInsertAtSelection)) ||
+        !pInsertAtSelection)
+      return FALSE;
+    if (FAILED(pInsertAtSelection->InsertTextAtSelection(
+            ec, 0, text.c_str(), static_cast<ULONG>(text.length()), &pRange)) ||
+        !pRange)
+      return FALSE;
+  }
+
+  pRange->Collapse(ec, TF_ANCHOR_END);
+  TF_SELECTION tfSelection = {};
+  tfSelection.range = pRange;
+  tfSelection.style.ase = TF_AE_NONE;
+  tfSelection.style.fInterimChar = FALSE;
+  pContext->SetSelection(ec, 1, &tfSelection);
+  return TRUE;
+}
+
 BOOL WeaselTSF::_InsertText(com_ptr<ITfContext> pContext,
                             const std::wstring& text) {
-  CInsertTextEditSession* pEditSession;
-  HRESULT hr;
-
-  if ((pEditSession = new CInsertTextEditSession(this, pContext, _pComposition,
-                                                 text)) != NULL) {
+  if (!pContext)
+    return FALSE;
+  com_ptr<CInsertTextEditSession> pEditSession;
+  pEditSession.Attach(
+      new CInsertTextEditSession(this, pContext, _pComposition, text));
+  if (pEditSession != nullptr) {
+    HRESULT hr = E_FAIL;
     pContext->RequestEditSession(_tfClientId, pEditSession,
                                  TF_ES_ASYNCDONTCARE | TF_ES_READWRITE, &hr);
-    pEditSession->Release();
   }
 
   return TRUE;
 }
 
 void WeaselTSF::_UpdateComposition(com_ptr<ITfContext> pContext) {
-  HRESULT hr;
+  if (!pContext)
+    return;
+  HRESULT hr = E_FAIL;
 
   _pEditSessionContext = pContext;
 
