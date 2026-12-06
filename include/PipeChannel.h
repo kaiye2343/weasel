@@ -1,4 +1,5 @@
 #pragma once
+#include <atomic>
 #include <string>
 #include <memory>
 #include <windows.h>
@@ -71,6 +72,7 @@ class PipeChannelBase {
  private:
   /* Security attributes */
   SECURITY_ATTRIBUTES* sa;
+  std::atomic<bool> first_server_instance{true};
 };
 
 /* Pipe based IPC channel */

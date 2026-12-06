@@ -4,33 +4,44 @@
 #include <algorithm>
 #include <limits>
 #include <set>
+#include <vector>
 #include <rime_levers_api.h>
 #include <WeaselUtility.h>
 #include "WeaselDeployer.h"
 
 SwitcherSettingsDialog::SwitcherSettingsDialog(RimeSwitcherSettings* settings)
-    : settings_(settings), loaded_(false), modified_(false) {
+    : settings_(settings), available_{0}, loaded_(false), modified_(false) {
   api_ = (RimeLeversApi*)rime_get_api()->find_module("levers")->get_api();
 }
 
-SwitcherSettingsDialog::~SwitcherSettingsDialog() {}
+SwitcherSettingsDialog::~SwitcherSettingsDialog() {
+  if (api_ && available_.list) {
+    api_->free_schema_list(&available_);
+    available_ = {0};
+  }
+}
 
 void SwitcherSettingsDialog::Populate() {
   if (!settings_)
     return;
-  RimeSchemaList available = {0};
-  api_->get_available_schema_list(settings_, &available);
+  if (available_.list) {
+    api_->free_schema_list(&available_);
+    available_ = {0};
+  }
+  api_->get_available_schema_list(settings_, &available_);
   RimeSchemaList selected = {0};
   api_->get_selected_schema_list(settings_, &selected);
-  if (available.size > static_cast<size_t>((std::numeric_limits<int>::max)()))
+  if (available_.size > static_cast<size_t>((std::numeric_limits<int>::max)())) {
+    api_->free_schema_list(&selected);
     return;
+  }
   schema_list_.DeleteAllItems();
   int k = 0;
   std::set<RimeSchemaInfo*> recruited;
   for (size_t i = 0; i < selected.size; ++i) {
     const char* schema_id = selected.list[i].schema_id;
-    for (size_t j = 0; j < available.size; ++j) {
-      RimeSchemaListItem& item(available.list[j]);
+    for (size_t j = 0; j < available_.size; ++j) {
+      RimeSchemaListItem& item(available_.list[j]);
       RimeSchemaInfo* info = (RimeSchemaInfo*)item.reserved;
       if (!strcmp(item.schema_id, schema_id) &&
           recruited.find(info) == recruited.end()) {
@@ -44,8 +55,8 @@ void SwitcherSettingsDialog::Populate() {
       }
     }
   }
-  for (size_t i = 0; i < available.size; ++i) {
-    RimeSchemaListItem& item(available.list[i]);
+  for (size_t i = 0; i < available_.size; ++i) {
+    RimeSchemaListItem& item(available_.list[i]);
     RimeSchemaInfo* info = (RimeSchemaInfo*)item.reserved;
     if (recruited.find(info) == recruited.end()) {
       recruited.insert(info);
@@ -55,6 +66,7 @@ void SwitcherSettingsDialog::Populate() {
       ++k;
     }
   }
+  api_->free_schema_list(&selected);
   auto hotkeys_str = api_->get_hotkeys(settings_);
   if (hotkeys_str) {
     std::wstring txt = u8tow(hotkeys_str);
@@ -148,39 +160,39 @@ LRESULT SwitcherSettingsDialog::OnGetSchemata(WORD, WORD, HWND hWndCtl, BOOL&) {
                                NULL,
                                NULL,
                                NULL};
-      ShellExecuteExW(&cmd);
-      WaitForSingleObject(cmd.hProcess, INFINITE);
-      CloseHandle(cmd.hProcess);
+      if (ShellExecuteExW(&cmd) && cmd.hProcess) {
+        WaitForSingleObject(cmd.hProcess, INFINITE);
+        CloseHandle(cmd.hProcess);
+      }
       api_->load_settings(reinterpret_cast<RimeCustomSettings*>(settings_));
       Populate();
     }
+    RegCloseKey(hKey);
   }
-  RegCloseKey(hKey);
   return 0;
 }
 
 LRESULT SwitcherSettingsDialog::OnOK(WORD, WORD code, HWND, BOOL&) {
   if (modified_ && settings_ && schema_list_.GetItemCount() != 0) {
-    const char** selection = new const char*[schema_list_.GetItemCount()];
-    int count = 0;
+    std::vector<const char*> selection;
+    selection.reserve(schema_list_.GetItemCount());
     for (int i = 0; i < schema_list_.GetItemCount(); ++i) {
       if (!schema_list_.GetCheckState(i))
         continue;
       RimeSchemaInfo* info = (RimeSchemaInfo*)(schema_list_.GetItemData(i));
       if (info) {
-        selection[count++] = api_->get_schema_id(info);
+        selection.push_back(api_->get_schema_id(info));
       }
     }
-    if (count == 0) {
+    if (selection.empty()) {
       // MessageBox(_T("至少要選用一項吧。"), _T("小狼毫不是這般用法"), MB_OK |
       // MB_ICONEXCLAMATION);
       MSG_BY_IDS(IDS_STR_ERR_AT_LEAST_ONE_SEL, IDS_STR_NOT_REGULAR,
                  MB_OK | MB_ICONEXCLAMATION);
-      delete selection;
       return 0;
     }
-    api_->select_schemas(settings_, selection, count);
-    delete selection;
+    api_->select_schemas(settings_, selection.data(),
+                         static_cast<int>(selection.size()));
   }
   EndDialog(code);
   return 0;

@@ -1,6 +1,8 @@
 #pragma once
 #include <WeaselIPC.h>
 #include <map>
+#include <memory>
+#include <mutex>
 #include <Winnt.h>   // for security attributes constants
 #include <aclapi.h>  // for ACL
 #include <boost/thread.hpp>
@@ -10,12 +12,11 @@
 
 namespace weasel {
 class PipeServer;
+struct ServerSharedState;
 
 typedef CWinTraits<WS_DISABLED, WS_EX_TRANSPARENT> ServerWinTraits;
 
-class ServerImpl : public CWindowImpl<ServerImpl, CWindow, ServerWinTraits>
-// class ServerImpl
-{
+class ServerImpl : public CWindowImpl<ServerImpl, CWindow, ServerWinTraits> {
  public:
   DECLARE_WND_CLASS(WEASEL_IPC_WINDOW)
 
@@ -97,9 +98,10 @@ class ServerImpl : public CWindowImpl<ServerImpl, CWindow, ServerWinTraits>
  private:
   void _Finailize();
   template <typename _Resp>
-  void HandlePipeMessage(PipeMessage pipe_msg, _Resp resp);
+  void HandlePipeMessage(HANDLE client_pipe, PipeMessage pipe_msg, _Resp resp);
 
-  std::unique_ptr<PipeServer> channel;
+  std::shared_ptr<ServerSharedState> m_shared_state;
+  std::shared_ptr<PipeServer> channel;
   std::unique_ptr<boost::thread> pipeThread;
   RequestHandler* m_pRequestHandler;  // reference
   std::map<UINT, CommandHandler> m_MenuHandlers;

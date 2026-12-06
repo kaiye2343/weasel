@@ -10,7 +10,15 @@ class SecurityAttribute {
   void _Init();
 
  public:
-  SecurityAttribute() : pd(NULL) { _Init(); }
+  SecurityAttribute() : pd(NULL), sa{} { _Init(); }
+  ~SecurityAttribute() {
+    if (pd) {
+      LocalFree(pd);
+      pd = NULL;
+    }
+  }
+  SecurityAttribute(const SecurityAttribute&) = delete;
+  SecurityAttribute& operator=(const SecurityAttribute&) = delete;
   SECURITY_ATTRIBUTES* get_attr();
 };
 };  // namespace weasel

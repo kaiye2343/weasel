@@ -42,11 +42,18 @@ bool PipeChannelBase::_Ensure() {
 
 HANDLE PipeChannelBase::_Connect(const wchar_t* name) {
   HANDLE pipe = INVALID_HANDLE_VALUE;
-  while (_Invalid(pipe = _TryConnect()))
-    ::WaitNamedPipe(name, 500);
+  int attempts = 0;
+  while (_Invalid(pipe = _TryConnect())) {
+    if (++attempts > 10) {
+      _ThrowCode(static_cast<DWORD>(ERROR_SEM_TIMEOUT));
+    }
+    ::WaitNamedPipe(name, 200);
+  }
   DWORD mode = PIPE_READMODE_MESSAGE;
   if (!SetNamedPipeHandleState(pipe, &mode, NULL, NULL)) {
-    _ThrowLastError;
+    const DWORD err = ::GetLastError();
+    ::CloseHandle(pipe);
+    throw err;
   }
   return pipe;
 }
@@ -72,7 +79,7 @@ HANDLE PipeChannelBase::_TryConnect() {
 
 size_t PipeChannelBase::_WritePipe(HANDLE pipe, size_t s, char* b) {
   const DWORD write_size = CheckedPipeSize(s);
-  DWORD lwritten;
+  DWORD lwritten = 0;
   if (!::WriteFile(pipe, b, write_size, &lwritten, NULL) || lwritten <= 0) {
     _ThrowLastError;
   }
@@ -90,30 +97,45 @@ void PipeChannelBase::_FinalizePipe(HANDLE& p) {
 
 void PipeChannelBase::_Receive(HANDLE pipe, LPVOID msg, size_t rec_len) {
   const DWORD receive_size = CheckedPipeSize(rec_len);
-  DWORD lread;
+  DWORD lread = 0;
   BOOL success = ::ReadFile(pipe, msg, receive_size, &lread, NULL);
   if (!success) {
     _ThrowIfNot(ERROR_MORE_DATA);
 
     auto ctx = _GetContext();
     memset(ctx->buffer.get(), 0, buff_size);
-    success = ::ReadFile(pipe, ctx->buffer.get(), CheckedPipeSize(buff_size),
-                         &lread, NULL);
+    const size_t max_body_bytes =
+        buff_size > sizeof(wchar_t) ? (buff_size - sizeof(wchar_t)) : buff_size;
+    success = ::ReadFile(pipe, ctx->buffer.get(),
+                         CheckedPipeSize(max_body_bytes), &lread, NULL);
     if (!success) {
       _ThrowLastError;
     }
+  } else if (context.get() != nullptr && buff_size >= 16) {
+    memset(context->buffer.get(), 0, 16);
   }
   _GetContext()->has_body = false;
 }
 
 HANDLE PipeChannelBase::_ConnectServerPipe(std::wstring& pn) {
   const DWORD buffer_size = CheckedPipeSize(buff_size);
+  const DWORD open_mode =
+      (sa != NULL && first_server_instance.exchange(false))
+          ? (PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE)
+          : PIPE_ACCESS_DUPLEX;
   HANDLE pipe =
-      CreateNamedPipe(pn.c_str(), PIPE_ACCESS_DUPLEX,
+      CreateNamedPipe(pn.c_str(), open_mode,
                       PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT,
                       PIPE_UNLIMITED_INSTANCES, buffer_size, buffer_size, 0, sa);
-  if (pipe == INVALID_HANDLE_VALUE || !::ConnectNamedPipe(pipe, NULL)) {
+  if (pipe == INVALID_HANDLE_VALUE) {
     _ThrowLastError;
+  }
+  if (!::ConnectNamedPipe(pipe, NULL)) {
+    const DWORD err = ::GetLastError();
+    if (err != ERROR_PIPE_CONNECTED) {
+      ::CloseHandle(pipe);
+      throw err;
+    }
   }
   return pipe;
 }

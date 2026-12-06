@@ -1,4 +1,4 @@
-#include "stdafx.h"
+﻿#include "stdafx.h"
 #include <WeaselSkinTransaction.h>
 #include <logging.h>
 #include <WeaselSkin.h>
@@ -29,17 +29,11 @@
    ((value & 0x00ff0000) >> 8) | ((value & 0x0000ff00) << 8))
 typedef enum { COLOR_ABGR = 0, COLOR_ARGB, COLOR_RGBA } ColorFormat;
 
-#ifdef USE_SHARP_COLOR_CODE
-#define HEX_REGEX std::regex("^(0x|#)[0-9a-f]+$", std::regex::icase)
-#define TRIMHEAD_REGEX std::regex("0x|#", std::regex::icase)
-#else
-#define HEX_REGEX std::regex("^0x[0-9a-f]+$", std::regex::icase)
-#define TRIMHEAD_REGEX std::regex("0x", std::regex::icase)
-#endif
 using namespace weasel;
 
 static RimeApi* rime_api;
-WeaselSessionId _GenerateNewWeaselSessionId(SessionStatusMap sm, DWORD pid) {
+WeaselSessionId _GenerateNewWeaselSessionId(const SessionStatusMap& sm,
+                                            DWORD pid) {
   if (sm.empty())
     return (WeaselSessionId)(pid + 1);
   return (WeaselSessionId)(sm.rbegin()->first + 1);
@@ -119,23 +113,14 @@ bool add_session = false;
 void _UpdateUIStyle(RimeConfig* config, UI* ui, bool initialize);
 bool _UpdateUIStyleColor(RimeConfig* config,
                          UIStyle& style,
-                         std::string color = "");
+                         const std::string& color = std::string());
 void _LoadAppOptions(RimeConfig* config, AppOptionsByAppName& app_options);
 
-void _RefreshTrayIcon(const RimeSessionId session_id,
-                      const std::function<void()> _UpdateUICallback) {
-  // Dangerous, don't touch
-  static char app_name[256] = {0};
-  auto ret = rime_api->get_property(session_id, "client_app", app_name,
-                                    sizeof(app_name) - 1);
-  if (!ret || u8tow(app_name) == std::wstring(L"explorer.exe"))
-    boost::thread th([=]() {
-      ::Sleep(100);
-      if (_UpdateUICallback)
-        _UpdateUICallback();
-    });
-  else if (_UpdateUICallback)
+void _RefreshTrayIcon(const RimeSessionId /*session_id*/,
+                      const std::function<void()>& _UpdateUICallback) {
+  if (_UpdateUICallback) {
     _UpdateUICallback();
+  }
 }
 
 void RimeWithWeaselHandler::_Setup() {
@@ -225,8 +210,9 @@ void RimeWithWeaselHandler::Finalize() {
 DWORD RimeWithWeaselHandler::FindSession(WeaselSessionId ipc_id) {
   if (m_disabled)
     return 0;
-  Bool found = rime_api->find_session(to_session_id(ipc_id));
-  DLOG(INFO) << "Find session: session_id = " << to_session_id(ipc_id)
+  const RimeSessionId session_id = to_session_id(ipc_id);
+  Bool found = session_id ? rime_api->find_session(session_id) : False;
+  DLOG(INFO) << "Find session: session_id = " << session_id
              << ", found = " << found;
   return found ? (ipc_id) : 0;
 }
@@ -270,10 +256,13 @@ DWORD RimeWithWeaselHandler::AddSession(LPWSTR buffer, EatLine eat) {
     _UpdateInlinePreeditStatus(ipc_id);
     _RefreshTrayIcon(session_id, _UpdateUICallback);
     session_status.status = status;
+    session_status.status.schema_id = nullptr;
+    session_status.status.schema_name = nullptr;
     session_status.__synced = false;
     rime_api->free_status(&status);
   }
-  m_ui->style() = session_status.style;
+  if (m_ui)
+    m_ui->style() = session_status.style;
   // show session's welcome message :-) if any
   if (eat) {
     _Respond(ipc_id, eat);
@@ -290,15 +279,22 @@ DWORD RimeWithWeaselHandler::RemoveSession(WeaselSessionId ipc_id) {
     m_ui->Hide();
   if (m_disabled)
     return 0;
-  DLOG(INFO) << "Remove session: session_id = " << to_session_id(ipc_id);
-  // TODO: force committing? otherwise current composition would be lost
-  rime_api->destroy_session(to_session_id(ipc_id));
+  const RimeSessionId session_id = to_session_id(ipc_id);
+  DLOG(INFO) << "Remove session: session_id = " << session_id;
+  if (session_id) {
+    rime_api->destroy_session(session_id);
+  }
   m_session_status_map.erase(ipc_id);
-  m_active_session = 0;
+  if (m_active_session == ipc_id)
+    m_active_session = 0;
   return 0;
 }
 
 void RimeWithWeaselHandler::UpdateColorTheme(BOOL darkMode) {
+  if (m_disabled) {
+    m_current_dark_mode = !!darkMode;
+    return;
+  }
   RimeConfig config = {NULL};
   if (rime_api->config_open("weasel", &config)) {
     if (m_ui) {
@@ -325,6 +321,8 @@ void RimeWithWeaselHandler::UpdateColorTheme(BOOL darkMode) {
       _LoadAppInlinePreeditSet(pair.first, true);
       _UpdateInlinePreeditStatus(pair.first);
       pair.second.status = status;
+      pair.second.status.schema_id = nullptr;
+      pair.second.status.schema_name = nullptr;
       pair.second.__synced = false;
       rime_api->free_status(&status);
     }
@@ -352,6 +350,8 @@ BOOL RimeWithWeaselHandler::ProcessKeyEvent(KeyEvent keyEvent,
   if (m_disabled)
     return FALSE;
   RimeSessionId session_id = to_session_id(ipc_id);
+  if (!session_id)
+    return FALSE;
   Bool handled;
   {
     weasel::performance::Scope coreProbe(
@@ -384,7 +384,10 @@ void RimeWithWeaselHandler::CommitComposition(WeaselSessionId ipc_id) {
   DLOG(INFO) << "Commit composition: ipc_id = " << ipc_id;
   if (m_disabled)
     return;
-  rime_api->commit_composition(to_session_id(ipc_id));
+  RimeSessionId session_id = to_session_id(ipc_id);
+  if (!session_id)
+    return;
+  rime_api->commit_composition(session_id);
   _UpdateUI(ipc_id);
   m_active_session = ipc_id;
 }
@@ -393,7 +396,10 @@ void RimeWithWeaselHandler::ClearComposition(WeaselSessionId ipc_id) {
   DLOG(INFO) << "Clear composition: ipc_id = " << ipc_id;
   if (m_disabled)
     return;
-  rime_api->clear_composition(to_session_id(ipc_id));
+  RimeSessionId session_id = to_session_id(ipc_id);
+  if (!session_id)
+    return;
+  rime_api->clear_composition(session_id);
   _UpdateUI(ipc_id);
   m_active_session = ipc_id;
 }
@@ -405,7 +411,10 @@ void RimeWithWeaselHandler::SelectCandidateOnCurrentPage(
              << ", index = " << index;
   if (m_disabled)
     return;
-  rime_api->select_candidate_on_current_page(to_session_id(ipc_id), index);
+  RimeSessionId session_id = to_session_id(ipc_id);
+  if (!session_id)
+    return;
+  rime_api->select_candidate_on_current_page(session_id, index);
 }
 
 bool RimeWithWeaselHandler::HighlightCandidateOnCurrentPage(
@@ -414,8 +423,12 @@ bool RimeWithWeaselHandler::HighlightCandidateOnCurrentPage(
     EatLine eat) {
   DLOG(INFO) << "highlight candidate on current page, ipc_id = " << ipc_id
              << ", index = " << index;
-  bool res = rime_api->highlight_candidate_on_current_page(
-      to_session_id(ipc_id), index);
+  if (m_disabled)
+    return false;
+  RimeSessionId session_id = to_session_id(ipc_id);
+  if (!session_id)
+    return false;
+  bool res = rime_api->highlight_candidate_on_current_page(session_id, index);
   _Respond(ipc_id, eat);
   _UpdateUI(ipc_id);
   return res;
@@ -426,7 +439,12 @@ bool RimeWithWeaselHandler::ChangePage(bool backward,
                                        EatLine eat) {
   DLOG(INFO) << "change page, ipc_id = " << ipc_id
              << (backward ? "backward" : "foreward");
-  bool res = rime_api->change_page(to_session_id(ipc_id), backward);
+  if (m_disabled)
+    return false;
+  RimeSessionId session_id = to_session_id(ipc_id);
+  if (!session_id)
+    return false;
+  bool res = rime_api->change_page(session_id, backward);
   _Respond(ipc_id, eat);
   _UpdateUI(ipc_id);
   return res;
@@ -435,7 +453,7 @@ bool RimeWithWeaselHandler::ChangePage(bool backward,
 void RimeWithWeaselHandler::FocusIn(DWORD client_caps, WeaselSessionId ipc_id) {
   DLOG(INFO) << "Focus in: ipc_id = " << ipc_id
              << ", client_caps = " << client_caps;
-  if (m_disabled)
+  if (m_disabled || !to_session_id(ipc_id))
     return;
   _UpdateUI(ipc_id);
   m_active_session = ipc_id;
@@ -457,7 +475,7 @@ void RimeWithWeaselHandler::UpdateInputPosition(RECT const& rc,
              << ", m_active_session = " << m_active_session;
   if (m_ui)
     m_ui->UpdateInputPosition(rc);
-  if (m_disabled)
+  if (m_disabled || !to_session_id(ipc_id))
     return;
   if (m_active_session != ipc_id) {
     _UpdateUI(ipc_id);
@@ -469,6 +487,7 @@ std::string RimeWithWeaselHandler::m_message_type;
 std::string RimeWithWeaselHandler::m_message_value;
 std::string RimeWithWeaselHandler::m_message_label;
 std::string RimeWithWeaselHandler::m_option_name;
+std::mutex RimeWithWeaselHandler::m_notifier_mutex;
 
 void RimeWithWeaselHandler::OnNotify(void* context_object,
                                      uintptr_t session_id,
@@ -479,6 +498,7 @@ void RimeWithWeaselHandler::OnNotify(void* context_object,
       reinterpret_cast<RimeWithWeaselHandler*>(context_object);
   if (!self || !message_type || !message_value)
     return;
+  std::lock_guard<std::mutex> lock(m_notifier_mutex);
   m_message_type = message_type;
   m_message_value = message_value;
   if (RIME_API_AVAILABLE(rime_api, get_state_label) &&
@@ -498,25 +518,29 @@ void RimeWithWeaselHandler::_ReadClientInfo(WeaselSessionId ipc_id,
                                             LPWSTR buffer) {
   std::string app_name;
   std::string client_type;
-  // parse request text
-  wbufferstream bs(buffer, WEASEL_IPC_BUFFER_LENGTH);
-  std::wstring line;
-  while (bs.good()) {
-    std::getline(bs, line);
-    if (!bs.good())
-      break;
-    // file ends
-    if (line == L".")
-      break;
-    const std::wstring kClientAppKey = L"session.client_app=";
-    if (starts_with(line, kClientAppKey)) {
-      std::wstring lwr = line;
-      to_lower(lwr);
-      app_name = wtou8(lwr.substr(kClientAppKey.length()));
-    }
-    const std::wstring kClientTypeKey = L"session.client_type=";
-    if (starts_with(line, kClientTypeKey)) {
-      client_type = wtou8(line.substr(kClientTypeKey.length()));
+  if (buffer) {
+    constexpr size_t kServerReceiveLength =
+        (WEASEL_IPC_BUFFER_SIZE - sizeof(PipeMessage)) / sizeof(wchar_t);
+    // parse request text
+    wbufferstream bs(buffer, kServerReceiveLength);
+    std::wstring line;
+    while (bs.good()) {
+      std::getline(bs, line);
+      if (!bs.good())
+        break;
+      // file ends
+      if (line == L".")
+        break;
+      const std::wstring kClientAppKey = L"session.client_app=";
+      if (starts_with(line, kClientAppKey)) {
+        std::wstring lwr = line;
+        to_lower(lwr);
+        app_name = wtou8(lwr.substr(kClientAppKey.length()));
+      }
+      const std::wstring kClientTypeKey = L"session.client_type=";
+      if (starts_with(line, kClientTypeKey)) {
+        client_type = wtou8(line.substr(kClientTypeKey.length()));
+      }
     }
   }
   SessionStatus& session_status = get_session_status(ipc_id);
@@ -572,13 +596,24 @@ void RimeWithWeaselHandler::_GetCandidateInfo(CandidateInfo& cinfo,
 void RimeWithWeaselHandler::StartMaintenance() {
   m_session_status_map.clear();
   Finalize();
-  _UpdateUI(0);
+  if (m_ui) {
+    m_ui->Hide();
+    m_ui->status().disabled = true;
+    m_ui->status().composing = false;
+  }
+  if (_UpdateUICallback)
+    _UpdateUICallback();
 }
 
 void RimeWithWeaselHandler::EndMaintenance() {
   if (m_disabled) {
     Initialize();
-    _UpdateUI(0);
+    if (m_ui) {
+      m_ui->status().disabled = m_disabled;
+      m_ui->status().composing = false;
+    }
+    if (_UpdateUICallback)
+      _UpdateUICallback();
   }
   m_session_status_map.clear();
 }
@@ -586,20 +621,27 @@ void RimeWithWeaselHandler::EndMaintenance() {
 void RimeWithWeaselHandler::SetOption(WeaselSessionId ipc_id,
                                       const std::string& opt,
                                       bool val) {
+  if (m_disabled)
+    return;
   // from no-session client, not actual typing session
   if (!ipc_id) {
     if (m_global_ascii_mode && opt == "ascii_mode") {
-      for (auto& pair : m_session_status_map)
-        rime_api->set_option(to_session_id(pair.first), "ascii_mode", val);
-    } else {
-      rime_api->set_option(to_session_id(m_active_session), opt.c_str(), val);
+      for (auto& pair : m_session_status_map) {
+        if (pair.second.session_id)
+          rime_api->set_option(pair.second.session_id, "ascii_mode", val);
+      }
+    } else if (RimeSessionId active_id = to_session_id(m_active_session)) {
+      rime_api->set_option(active_id, opt.c_str(), val);
     }
-  } else {
-    rime_api->set_option(to_session_id(ipc_id), opt.c_str(), val);
+  } else if (RimeSessionId session_id = to_session_id(ipc_id)) {
+    rime_api->set_option(session_id, opt.c_str(), val);
   }
-  // refresh UI (and tray icon) so the option change takes effect immediately,
-  // e.g. when toggling ascii_mode from the TSF language bar
-  _UpdateUI(ipc_id ? ipc_id : m_active_session);
+  const WeaselSessionId target = ipc_id ? ipc_id : m_active_session;
+  if (to_session_id(target)) {
+    _UpdateUI(target);
+  } else if (_UpdateUICallback) {
+    _UpdateUICallback();
+  }
 }
 
 void RimeWithWeaselHandler::OnUpdateUI(std::function<void()> const& cb) {
@@ -617,17 +659,17 @@ bool RimeWithWeaselHandler::_IsDeployerRunning() {
 
 void RimeWithWeaselHandler::_UpdateUI(WeaselSessionId ipc_id) {
   // if m_ui nullptr, _UpdateUI meaningless
-  if (!m_ui)
+  if (!m_ui || m_disabled)
+    return;
+
+  RimeSessionId session_id = to_session_id(ipc_id);
+  if (!session_id)
     return;
 
   Status& weasel_status = m_ui->status();
   Context weasel_context;
 
-  RimeSessionId session_id = to_session_id(ipc_id);
   bool is_tsf = _IsSessionTSF(session_id);
-
-  if (ipc_id == 0)
-    weasel_status.disabled = m_disabled;
 
   _GetStatus(weasel_status, ipc_id, weasel_context);
 
@@ -651,10 +693,13 @@ void RimeWithWeaselHandler::_UpdateUI(WeaselSessionId ipc_id) {
 
   _RefreshTrayIcon(session_id, _UpdateUICallback);
 
-  m_message_type.clear();
-  m_message_value.clear();
-  m_message_label.clear();
-  m_option_name.clear();
+  {
+    std::lock_guard<std::mutex> lock(m_notifier_mutex);
+    m_message_type.clear();
+    m_message_value.clear();
+    m_message_label.clear();
+    m_option_name.clear();
+  }
 }
 
 void RimeWithWeaselHandler::_LoadSchemaSpecificSettings(
@@ -841,6 +886,8 @@ bool RimeWithWeaselHandler::SaveDiagnostics() {
 }
 
 bool RimeWithWeaselHandler::ReloadSkin() {
+  if (m_disabled)
+    return false;
   UIStyle check = m_base_style;
   std::string error;
   if (!_PrepareSkinStyle(check, error)) {
@@ -890,7 +937,7 @@ void RimeWithWeaselHandler::_LoadAppInlinePreeditSet(WeaselSessionId ipc_id,
                                                      bool ignore_app_name) {
   SessionStatus& session_status = get_session_status(ipc_id);
   RimeSessionId session_id = session_status.session_id;
-  static char _app_name[50];
+  char _app_name[256] = {0};
   rime_api->get_property(session_id, "client_app", _app_name,
                          sizeof(_app_name) - 1);
   std::string app_name(_app_name);
@@ -940,6 +987,7 @@ bool RimeWithWeaselHandler::_ShowMessage(Context& ctx, Status& status) {
   // show as auxiliary string
   std::wstring& tips(ctx.aux.str);
   bool show_icon = false;
+  std::lock_guard<std::mutex> lock(m_notifier_mutex);
   if (m_message_type == "deploy") {
     if (m_message_value == "start")
       if (GetThreadUILanguage() == MAKELANGID(LANG_ENGLISH, SUBLANG_ENGLISH_US))
@@ -995,9 +1043,7 @@ bool RimeWithWeaselHandler::_ShowMessage(Context& ctx, Status& status) {
 inline std::string _GetLabelText(const std::vector<Text>& labels,
                                  int id,
                                  const wchar_t* format) {
-  wchar_t buffer[128];
-  swprintf_s<128>(buffer, format, labels.at(id).str.c_str());
-  return wtou8(std::wstring(buffer));
+  return wtou8(FormatLabelTextSafe(format, labels.at(id).str));
 }
 
 bool RimeWithWeaselHandler::_Respond(WeaselSessionId ipc_id, EatLine eat) {
@@ -1049,6 +1095,8 @@ bool RimeWithWeaselHandler::_Respond(WeaselSessionId ipc_id, EatLine eat) {
       }
     }
     session_status.status = status;
+    session_status.status.schema_id = nullptr;
+    session_status.status.schema_name = nullptr;
     rime_api->free_status(&status);
   }
 
@@ -1117,11 +1165,9 @@ bool RimeWithWeaselHandler::_Respond(WeaselSessionId ipc_id, EatLine eat) {
           for (auto i = 0; i < ctx.menu.num_candidates; i++) {
             std::wstring label_w;
             if (label_valid) {
-              wchar_t buf_lbl[128];
-              swprintf_s<128>(buf_lbl,
-                              session_status.style.label_text_format.c_str(),
-                              cinfo.labels.at(i).str.c_str());
-              label_w = std::wstring(buf_lbl);
+              label_w = FormatLabelTextSafe(
+                  session_status.style.label_text_format.c_str(),
+                  cinfo.labels.at(i).str);
             }
             std::wstring comment_w =
                 comment_valid ? cinfo.comments.at(i).str : std::wstring();
@@ -1203,88 +1249,103 @@ bool RimeWithWeaselHandler::_Respond(WeaselSessionId ipc_id, EatLine eat) {
 }
 
 static inline COLORREF blend_colors(COLORREF fcolor, COLORREF bcolor) {
-  // 提取各通道的值
-  BYTE fA = (fcolor >> 24) & 0xFF;  // 获取前景的 alpha 通道
-  BYTE fB = (fcolor >> 16) & 0xFF;  // 获取前景的 blue 通道
-  BYTE fG = (fcolor >> 8) & 0xFF;   // 获取前景的 green 通道
-  BYTE fR = fcolor & 0xFF;          // 获取前景的 red 通道
-  BYTE bA = (bcolor >> 24) & 0xFF;  // 获取背景的 alpha 通道
-  BYTE bB = (bcolor >> 16) & 0xFF;  // 获取背景的 blue 通道
-  BYTE bG = (bcolor >> 8) & 0xFF;   // 获取背景的 green 通道
-  BYTE bR = bcolor & 0xFF;          // 获取背景的 red 通道
-  // 将 alpha 通道转换为 [0, 1] 的浮动值
+  BYTE fA = (fcolor >> 24) & 0xFF;
+  BYTE fB = (fcolor >> 16) & 0xFF;
+  BYTE fG = (fcolor >> 8) & 0xFF;
+  BYTE fR = fcolor & 0xFF;
+  BYTE bA = (bcolor >> 24) & 0xFF;
+  BYTE bB = (bcolor >> 16) & 0xFF;
+  BYTE bG = (bcolor >> 8) & 0xFF;
+  BYTE bR = bcolor & 0xFF;
   float fAlpha = fA / 255.0f;
   float bAlpha = bA / 255.0f;
-  // 计算每个通道的加权平均值
-  float retAlpha = fAlpha + (1 - fAlpha) * bAlpha;
-  // 混合红、绿、蓝通道
-  BYTE retR = (BYTE)((fR * fAlpha + bR * bAlpha * (1 - fAlpha)) / retAlpha);
-  BYTE retG = (BYTE)((fG * fAlpha + bG * bAlpha * (1 - fAlpha)) / retAlpha);
-  BYTE retB = (BYTE)((fB * fAlpha + bB * bAlpha * (1 - fAlpha)) / retAlpha);
-  // 返回合成后的颜色
-  return (BYTE)(retAlpha * 255) << 24 | retB << 16 | retG << 8 | retR;
+  float retAlpha = fAlpha + (1.0f - fAlpha) * bAlpha;
+  if (retAlpha <= 1e-6f) {
+    return bcolor;
+  }
+  auto mix = [&](float fc, float bc) -> BYTE {
+    return static_cast<BYTE>((fc * fAlpha + bc * bAlpha * (1.0f - fAlpha)) /
+                             retAlpha);
+  };
+  BYTE retR = mix(fR, bR);
+  BYTE retG = mix(fG, bG);
+  BYTE retB = mix(fB, bB);
+  BYTE outA = static_cast<BYTE>(retAlpha * 255.0f);
+  return (static_cast<COLORREF>(outA) << 24) | (retB << 16) | (retG << 8) |
+         retR;
 }
 // parse color value, with fallback value
 static Bool _RimeGetColor(RimeConfig* config,
-                          const std::string key,
+                          const std::string& key,
                           int& value,
                           const ColorFormat& fmt,
                           const unsigned int& fallback) {
-  RimeApi* rime_api = rime_get_api();
   char color[256] = {0};
   if (!rime_api->config_get_string(config, key.c_str(), color, 256)) {
     value = fallback;
     return False;
   }
   const auto color_str = std::string(color);
-  const auto make_opaque = [&](int& value) {
-    value = (fmt != COLOR_RGBA) ? (value | 0xff000000)
-                                : ((value << 8) | 0x000000ff);
+  const auto parse_color_code = [](const std::string& str, std::string& out) {
+    if (str.empty())
+      return false;
+    size_t start = 0;
+    if (str[0] == '#') {
+      start = 1;
+    } else if (str.size() >= 2 &&
+               (str.compare(0, 2, "0x") == 0 || str.compare(0, 2, "0X") == 0)) {
+      start = 2;
+    } else {
+      return false;
+    }
+    const std::string hex_part = str.substr(start);
+    if (hex_part.empty())
+      return false;
+    if (hex_part.length() != 3 && hex_part.length() != 4 &&
+        hex_part.length() != 6 && hex_part.length() != 8) {
+      return false;
+    }
+    for (char c : hex_part) {
+      if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') ||
+            (c >= 'A' && c <= 'F')))
+        return false;
+    }
+    out = hex_part;
+    if (out.size() == 3) {
+      out = std::string(2, out[0]) + std::string(2, out[1]) +
+            std::string(2, out[2]);
+    } else if (out.size() == 4) {
+      out = std::string(2, out[0]) + std::string(2, out[1]) +
+            std::string(2, out[2]) + std::string(2, out[3]);
+    }
+    return true;
   };
-  const auto ConvertColorToAbgr = [](int color, ColorFormat fmt = COLOR_ABGR) {
-    if (fmt == COLOR_ABGR)
-      return color & 0xffffffff;
-    else if (fmt == COLOR_ARGB)
-      return ARGB2ABGR(color) & 0xffffffff;
-    else
-      return RGBA2ABGR(color) & 0xffffffff;
-  };
-  if (std::regex_match(color_str, HEX_REGEX)) {
-    auto tmp = std::regex_replace(color_str, TRIMHEAD_REGEX, "").substr(0, 8);
-    switch (tmp.length()) {
-      case 6:  // color code without alpha, xxyyzz add alpha ff
-        value = std::stoul(tmp, 0, 16);
-        make_opaque(value);
-        break;
-      case 3:  // color hex code xyz => xxyyzz and alpha ff
-        tmp = std::string(2, tmp[0]) + std::string(2, tmp[1]) +
-              std::string(2, tmp[2]);
-        value = std::stoul(tmp, 0, 16);
-        make_opaque(value);
-        break;
-      case 4:  // color hex code vxyz => vvxxyyzz
-        tmp = std::string(2, tmp[0]) + std::string(2, tmp[1]) +
-              std::string(2, tmp[2]) + std::string(2, tmp[3]);
-        value = std::stoul(tmp, 0, 16);
-        break;
-      case 7:
-      case 8:  // color code with alpha
-        value = std::stoul(tmp, 0, 16);
-        break;
-      default:  // invalid length
-        value = fallback;
-        return False;
+  std::string hex_color;
+  if (parse_color_code(color_str, hex_color)) {
+    value = static_cast<int>(std::stoul(hex_color, nullptr, 16));
+    if (hex_color.length() == 6) {
+      value = (fmt != COLOR_RGBA)
+                  ? (value | 0xff000000)
+                  : (static_cast<int>((static_cast<unsigned int>(value) << 8) |
+                                      0x000000ff));
     }
   } else {
-    int tmp = 0;
-    if (!rime_api->config_get_int(config, key.c_str(), &tmp)) {
+    if (!rime_api->config_get_int(config, key.c_str(), &value)) {
       value = fallback;
       return False;
-    } else
-      value = tmp;
-    make_opaque(value);
+    }
+    if (static_cast<unsigned int>(value) <= 0xffffffu) {
+      value = (fmt != COLOR_RGBA)
+                  ? (value | 0xff000000)
+                  : (static_cast<int>((static_cast<unsigned int>(value) << 8) |
+                                      0x000000ff));
+    }
   }
-  value = ConvertColorToAbgr(value, fmt);
+  if (fmt == COLOR_ARGB)
+    value = ARGB2ABGR(value);
+  else if (fmt == COLOR_RGBA)
+    value = RGBA2ABGR(value);
+  value &= 0xffffffff;
   return True;
 }
 
@@ -1299,7 +1360,6 @@ void _RimeGetBool(RimeConfig* config,
                   T& value,
                   const T& trueValue = true,
                   const T& falseValue = false) {
-  RimeApi* rime_api = rime_get_api();
   Bool tempb = False;
   if (rime_api->config_get_bool(config, key, &tempb) || cond)
     value = (!!tempb) ? trueValue : falseValue;
@@ -1311,7 +1371,6 @@ void _RimeParseStringOptWithFallback(RimeConfig* config,
                                      T& value,
                                      const Array<T, N>& arr,
                                      const T& fallback) {
-  RimeApi* rime_api = rime_get_api();
   char str_buff[256] = {0};
   if (rime_api->config_get_string(config, key, str_buff, 255)) {
     for (size_t i = 0; i < N; ++i) {
@@ -1331,7 +1390,6 @@ void _RimeGetIntStr(RimeConfig* config,
                     const char* fb_key = nullptr,
                     const void* fb_value = nullptr,
                     const std::function<void(T&)>& func = nullptr) {
-  RimeApi* rime_api = rime_get_api();
   if constexpr (std::is_same<T, int>::value) {
     if (!rime_api->config_get_int(config, key, &value) && fb_key != 0)
       rime_api->config_get_int(config, fb_key, &value);
@@ -1386,8 +1444,9 @@ void RimeWithWeaselHandler::_UpdateShowNotifications(RimeConfig* config,
 // update ui's style parameters, ui has been check before referenced
 static void _UpdateUIStyle(RimeConfig* config, UI* ui, bool initialize) {
   UIStyle& style(ui->style());
+  static const std::wregex kRmSpaceRegex(L"\\s*(,|:|^|$)\\s*");
   const std::function<void(std::wstring&)> rmspace = [](std::wstring& str) {
-    str = std::regex_replace(str, std::wregex(L"\\s*(,|:|^|$)\\s*"), L"$1");
+    str = std::regex_replace(str, kRmSpaceRegex, L"$1");
   };
   // 背景图路径专用：保留原样，不做任何裁剪
   const std::function<void(std::wstring&)> _keepspace = [](std::wstring&) {};
@@ -1647,7 +1706,7 @@ static void _UpdateUIStyle(RimeConfig* config, UI* ui, bool initialize) {
 // "color" which is default empty
 static bool _UpdateUIStyleColor(RimeConfig* config,
                                 UIStyle& style,
-                                std::string color) {
+                                const std::string& color) {
   const int BUF_SIZE = 255;
   char buffer[BUF_SIZE + 1] = {0};
   std::string color_mark = "style/color_scheme";
@@ -1789,7 +1848,9 @@ void RimeWithWeaselHandler::_GetContext(Context& weasel_context,
 }
 
 bool RimeWithWeaselHandler::_IsSessionTSF(RimeSessionId session_id) {
-  static char client_type[20] = {0};
+  if (!session_id)
+    return false;
+  char client_type[32] = {0};
   rime_api->get_property(session_id, "client_type", client_type,
                          sizeof(client_type) - 1);
   return std::string(client_type) == "tsf";

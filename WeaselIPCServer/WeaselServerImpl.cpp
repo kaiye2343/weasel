@@ -1,26 +1,88 @@
-#include "stdafx.h"
+﻿#include "stdafx.h"
 #include "WeaselServerImpl.h"
+#include <atomic>
 #include <mutex>
+#include <vector>
 #include <Windows.h>
 #include <resource.h>
 #include <WeaselUtility.h>
 
 namespace weasel {
-class PipeServer : public PipeChannel<DWORD, PipeMessage> {
+
+struct ServerSharedState {
+  std::mutex api_mutex;
+  ServerImpl* impl = nullptr;
+};
+
+namespace {
+bool IsPipeClientTrustedForControlCommand(HANDLE pipe) {
+  if (pipe == INVALID_HANDLE_VALUE || pipe == NULL)
+    return false;
+  if (!::ImpersonateNamedPipeClient(pipe))
+    return false;
+
+  struct RevertGuard {
+    ~RevertGuard() { ::RevertToSelf(); }
+  } revert_guard;
+
+  HANDLE client_token = NULL;
+  if (!::OpenThreadToken(::GetCurrentThread(), TOKEN_QUERY, TRUE,
+                         &client_token))
+    return false;
+
+  bool trusted = false;
+  DWORD is_app_container = 0;
+  DWORD ret_len = 0;
+  const bool app_container =
+      ::GetTokenInformation(client_token, TokenIsAppContainer,
+                            &is_app_container, sizeof(is_app_container),
+                            &ret_len) &&
+      is_app_container != 0;
+
+  if (!app_container) {
+    DWORD needed = 0;
+    ::GetTokenInformation(client_token, TokenIntegrityLevel, NULL, 0, &needed);
+    if (needed > 0) {
+      std::vector<BYTE> il_buf(needed);
+      if (::GetTokenInformation(client_token, TokenIntegrityLevel,
+                                il_buf.data(), needed, &needed)) {
+        auto* label = reinterpret_cast<TOKEN_MANDATORY_LABEL*>(il_buf.data());
+        if (label->Label.Sid && ::IsValidSid(label->Label.Sid)) {
+          const UCHAR sub_count =
+              *::GetSidSubAuthorityCount(label->Label.Sid);
+          if (sub_count > 0) {
+            const DWORD rid =
+                *::GetSidSubAuthority(label->Label.Sid, sub_count - 1);
+            trusted = (rid >= SECURITY_MANDATORY_MEDIUM_RID);
+          }
+        }
+      }
+    }
+  }
+
+  ::CloseHandle(client_token);
+  return trusted;
+}
+}  // namespace
+
+class PipeServer : public PipeChannel<DWORD, PipeMessage>,
+                   public std::enable_shared_from_this<PipeServer> {
  public:
   using ServerRunner = std::function<void()>;
   using Respond = std::function<void(Msg)>;
-  using ServerHandler = std::function<void(PipeMessage, Respond)>;
+  using ServerHandler = std::function<void(HANDLE, PipeMessage, Respond)>;
 
   PipeServer(std::wstring&& pn_cmd, SECURITY_ATTRIBUTES* s);
 
  public:
-  void Listen(ServerHandler const& handler);
-  /* Get a server runner */
-  ServerRunner GetServerRunner(ServerHandler const& handler);
+  void Listen(ServerHandler handler);
+  ServerRunner GetServerRunner(ServerHandler handler);
+  void RequestStop() { m_stopping.store(true, std::memory_order_release); }
 
  private:
-  void _ProcessPipeThread(HANDLE pipe, ServerHandler const& handler);
+  void _SendServerResponse(HANDLE pipe, Msg& msg);
+  void _ProcessPipeThread(HANDLE pipe, ServerHandler handler);
+  std::atomic<bool> m_stopping{false};
 };
 }  // namespace weasel
 
@@ -29,9 +91,11 @@ using namespace weasel;
 extern CAppModule _Module;
 
 ServerImpl::ServerImpl()
-    : m_pRequestHandler(NULL),
-      m_darkMode(IsUserDarkMode()),
-      channel(std::make_unique<PipeServer>(GetPipeName(), sa.get_attr())) {
+    : m_shared_state(std::make_shared<ServerSharedState>()),
+      channel(std::make_shared<PipeServer>(GetPipeName(), sa.get_attr())),
+      m_pRequestHandler(NULL),
+      m_darkMode(IsUserDarkMode()) {
+  m_shared_state->impl = this;
   m_hUser32Module = GetModuleHandle(_T("user32.dll"));
 }
 
@@ -40,8 +104,22 @@ ServerImpl::~ServerImpl() {
 }
 
 void ServerImpl::_Finailize() {
+  if (m_shared_state) {
+    std::lock_guard<std::mutex> lock(m_shared_state->api_mutex);
+    m_shared_state->impl = nullptr;
+  }
+  if (channel) {
+    channel->RequestStop();
+  }
   if (pipeThread != nullptr) {
     pipeThread->interrupt();
+    HANDLE wake =
+        ::CreateFileW(GetPipeName().c_str(), GENERIC_READ | GENERIC_WRITE, 0,
+                      NULL, OPEN_EXISTING, 0, NULL);
+    if (wake != INVALID_HANDLE_VALUE) {
+      ::CloseHandle(wake);
+    }
+    pipeThread->timed_join(boost::posix_time::milliseconds(1000));
     pipeThread = nullptr;
   } else {
     // avoid finalize again
@@ -57,9 +135,12 @@ LRESULT ServerImpl::OnColorChange(UINT uMsg,
                                   WPARAM wParam,
                                   LPARAM lParam,
                                   BOOL& bHandled) {
+  std::lock_guard<std::mutex> lock(m_shared_state->api_mutex);
   if (IsUserDarkMode() != m_darkMode) {
     m_darkMode = IsUserDarkMode();
-    m_pRequestHandler->UpdateColorTheme(m_darkMode);
+    if (m_pRequestHandler) {
+      m_pRequestHandler->UpdateColorTheme(m_darkMode);
+    }
   }
   return 0;
 }
@@ -100,6 +181,7 @@ LRESULT ServerImpl::OnEndSystemSession(UINT uMsg,
                                        WPARAM wParam,
                                        LPARAM lParam,
                                        BOOL& bHandled) {
+  std::lock_guard<std::mutex> lock(m_shared_state->api_mutex);
   if (m_pRequestHandler) {
     m_pRequestHandler->Finalize();
     m_pRequestHandler = nullptr;
@@ -115,6 +197,7 @@ LRESULT ServerImpl::OnCommand(UINT uMsg,
   switch (uID) {
     case ID_WEASELTRAY_ENABLE_ASCII:
     case ID_WEASELTRAY_DISABLE_ASCII: {
+      std::lock_guard<std::mutex> lock(m_shared_state->api_mutex);
       DWORD session = 0;
       if (m_pRequestHandler && TryProtocolSessionId(lParam, session))
         m_pRequestHandler->SetOption(
@@ -129,7 +212,7 @@ LRESULT ServerImpl::OnCommand(UINT uMsg,
     bHandled = FALSE;
     return 0;
   }
-  it->second();  // execute command
+  it->second();  // execute command on main UI thread without holding api_mutex
   return 0;
 }
 
@@ -138,7 +221,7 @@ LRESULT ServerImpl::OnServiceNotifyMessage(UINT uMsg,
                                            LPARAM lParam,
                                            BOOL& bHandled) {
   // Runs on the server message thread, NOT on a pipe worker thread and
-  // without holding g_api_mutex, so that Shell_NotifyIcon inside the tray
+  // without holding api_mutex, so that Shell_NotifyIcon inside the tray
   // update can never deadlock against the taskbar UI thread.
   if (m_trayRefreshCallback) {
     m_trayRefreshCallback();
@@ -149,9 +232,18 @@ LRESULT ServerImpl::OnServiceNotifyMessage(UINT uMsg,
 DWORD ServerImpl::OnCommand(WEASEL_IPC_COMMAND uMsg,
                             DWORD wParam,
                             DWORD lParam) {
-  BOOL handled = TRUE;
-  OnCommand(uMsg, wParam, lParam, handled);
-  return handled;
+  const UINT uID = LOWORD(wParam);
+  if (uID == ID_WEASELTRAY_ENABLE_ASCII || uID == ID_WEASELTRAY_DISABLE_ASCII) {
+    if (m_pRequestHandler) {
+      m_pRequestHandler->SetOption(lParam, "ascii_mode",
+                                   uID == ID_WEASELTRAY_ENABLE_ASCII);
+    }
+    return 1;
+  }
+  if (m_MenuHandlers.find(uID) == m_MenuHandlers.end() || !IsWindow()) {
+    return 0;
+  }
+  return ::PostMessage(m_hWnd, WM_COMMAND, wParam, lParam) ? 1 : 0;
 }
 
 int ServerImpl::Start() {
@@ -177,21 +269,21 @@ int ServerImpl::Stop() {
   return 0;
 }
 
-static std::mutex g_api_mutex;
-
 int ServerImpl::Run() {
-  // This workaround causes a VC internal error:
-  // void PipeServer::Listen(ServerHandler handler);
-  //
-  // auto handler = boost::bind(&ServerImpl::HandlePipeMessage, this);
-  // auto listener = boost::bind(&PipeServer::Listen, channel.get(), handler);
-  //
-  auto listener = [this](PipeMessage msg, PipeServer::Respond resp) -> void {
-    std::lock_guard guard(g_api_mutex);
-    HandlePipeMessage(msg, resp);
+  auto shared_state = m_shared_state;
+  PipeServer::ServerHandler listener =
+      [shared_state](HANDLE client_pipe, PipeMessage msg,
+                     PipeServer::Respond resp) -> void {
+    std::lock_guard<std::mutex> guard(shared_state->api_mutex);
+    if (!shared_state->impl) {
+      resp(0);
+      return;
+    }
+    shared_state->impl->HandlePipeMessage(client_pipe, msg, resp);
   };
+  auto server_channel = channel;
   pipeThread = std::make_unique<boost::thread>(
-      [this, &listener]() { channel->Listen(listener); });
+      [server_channel, listener]() { server_channel->Listen(listener); });
 
   CMessageLoop theLoop;
   _Module.AddMessageLoop(&theLoop);
@@ -270,18 +362,6 @@ DWORD ServerImpl::OnUpdateInputPosition(WEASEL_IPC_COMMAND uMsg,
                                         DWORD lParam) {
   if (!m_pRequestHandler)
     return 0;
-  /*
-   * 移位标志 = 1bit == 0
-   * height: 0~127 = 7bit
-   * top:-2048~2047 = 12bit（有符号）
-   * left:-2048~2047 = 12bit（有符号）
-   *
-   * 高解析度下：
-   * 移位标志 = 1bit == 1
-   * height: 0~254 = 7bit（舍弃低1位）
-   * top: -4096~4094 = 12bit（有符号，舍弃低1位）
-   * left: -4096~4094 = 12bit（有符号，舍弃低1位）
-   */
   RECT rc;
   int hi_res = (wParam >> 31) & 0x01;
   rc.left = ((wParam & 0x7ff) - (wParam & 0x800)) << hi_res;
@@ -291,16 +371,18 @@ DWORD ServerImpl::OnUpdateInputPosition(WEASEL_IPC_COMMAND uMsg,
   rc.right = rc.left + width;
   rc.bottom = rc.top + height;
 
-  {
+  if (m_hUser32Module) {
     using PPTLPFPMDPI = BOOL(WINAPI*)(HWND, LPPOINT);
     PPTLPFPMDPI PhysicalToLogicalPointForPerMonitorDPI =
         (PPTLPFPMDPI)::GetProcAddress(m_hUser32Module,
                                       "PhysicalToLogicalPointForPerMonitorDPI");
-    POINT lt = {rc.left, rc.top};
-    POINT rb = {rc.right, rc.bottom};
-    PhysicalToLogicalPointForPerMonitorDPI(NULL, &lt);
-    PhysicalToLogicalPointForPerMonitorDPI(NULL, &rb);
-    rc = {lt.x, lt.y, rb.x, rb.y};
+    if (PhysicalToLogicalPointForPerMonitorDPI) {
+      POINT lt = {rc.left, rc.top};
+      POINT rb = {rc.right, rc.bottom};
+      PhysicalToLogicalPointForPerMonitorDPI(NULL, &lt);
+      PhysicalToLogicalPointForPerMonitorDPI(NULL, &rb);
+      rc = {lt.x, lt.y, rb.x, rb.y};
+    }
   }
 
   m_pRequestHandler->UpdateInputPosition(rc, lParam);
@@ -355,7 +437,10 @@ DWORD ServerImpl::OnHighlightCandidateOnCurrentPage(WEASEL_IPC_COMMAND uMsg,
       *channel << msg;
       return true;
     };
-    m_pRequestHandler->HighlightCandidateOnCurrentPage(wParam, lParam, eat);
+    return m_pRequestHandler->HighlightCandidateOnCurrentPage(wParam, lParam,
+                                                              eat)
+               ? 1
+               : 0;
   }
   return 0;
 }
@@ -368,7 +453,7 @@ DWORD ServerImpl::OnChangePage(WEASEL_IPC_COMMAND uMsg,
       *channel << msg;
       return true;
     };
-    m_pRequestHandler->ChangePage(wParam, lParam, eat);
+    return m_pRequestHandler->ChangePage(wParam != 0, lParam, eat) ? 1 : 0;
   }
   return 0;
 }
@@ -390,8 +475,24 @@ DWORD ServerImpl::OnChangePage(WEASEL_IPC_COMMAND uMsg,
   }
 
 template <typename _Resp>
-void ServerImpl::HandlePipeMessage(PipeMessage pipe_msg, _Resp resp) {
-  DWORD result;
+void ServerImpl::HandlePipeMessage(HANDLE client_pipe,
+                                   PipeMessage pipe_msg,
+                                   _Resp resp) {
+  if (pipe_msg.Msg == WEASEL_IPC_SHUTDOWN_SERVER ||
+      pipe_msg.Msg == WEASEL_IPC_START_MAINTENANCE ||
+      pipe_msg.Msg == WEASEL_IPC_END_MAINTENANCE ||
+      pipe_msg.Msg == WEASEL_IPC_RELOAD_SKIN ||
+      pipe_msg.Msg == WEASEL_IPC_DIAGNOSTICS ||
+      (pipe_msg.Msg == WEASEL_IPC_TRAY_COMMAND &&
+       LOWORD(pipe_msg.wParam) != ID_WEASELTRAY_ENABLE_ASCII &&
+       LOWORD(pipe_msg.wParam) != ID_WEASELTRAY_DISABLE_ASCII)) {
+    if (!IsPipeClientTrustedForControlCommand(client_pipe)) {
+      resp(0);
+      return;
+    }
+  }
+
+  DWORD result = 0;
 
   MAP_PIPE_MSG_HANDLE(pipe_msg.Msg, pipe_msg.wParam, pipe_msg.lParam)
   PIPE_MSG_HANDLE(WEASEL_IPC_ECHO, OnEcho)
@@ -426,36 +527,72 @@ void ServerImpl::HandlePipeMessage(PipeMessage pipe_msg, _Resp resp) {
 PipeServer::PipeServer(std::wstring&& pn_cmd, SECURITY_ATTRIBUTES* s)
     : PipeChannel(std::move(pn_cmd), s) {}
 
-void PipeServer::Listen(ServerHandler const& handler) {
-  for (;;) {
+void PipeServer::Listen(ServerHandler handler) {
+  while (!m_stopping.load(std::memory_order_acquire)) {
     HANDLE pipe = INVALID_HANDLE_VALUE;
     try {
       boost::this_thread::interruption_point();
       pipe = _ConnectServerPipe(pname);
+      if (m_stopping.load(std::memory_order_acquire)) {
+        _FinalizePipe(pipe);
+        break;
+      }
+      auto self = shared_from_this();
       boost::thread th(
-          [&handler, pipe, this] { _ProcessPipeThread(pipe, handler); });
+          [self, handler, pipe] { self->_ProcessPipeThread(pipe, handler); });
+      th.detach();
     } catch (DWORD) {
       _FinalizePipe(pipe);
+      if (m_stopping.load(std::memory_order_acquire)) {
+        break;
+      }
     }
     boost::this_thread::interruption_point();
   }
 }
 
-PipeServer::ServerRunner PipeServer::GetServerRunner(
-    ServerHandler const& handler) {
-  return [&handler, this]() { Listen(handler); };
+PipeServer::ServerRunner PipeServer::GetServerRunner(ServerHandler handler) {
+  auto self = shared_from_this();
+  return [self, handler]() { self->Listen(handler); };
 }
 
-void PipeServer::_ProcessPipeThread(HANDLE pipe, ServerHandler const& handler) {
+void PipeServer::_SendServerResponse(HANDLE pipe, Msg& msg) {
+  auto ctx = _GetContext();
+  char* pbuff = ctx->buffer.get();
+  *reinterpret_cast<Msg*>(pbuff) = msg;
+  size_t body_bytes = 0;
+  if (ctx->has_body && ctx->write_stream) {
+    std::streampos pos = ctx->write_stream->tellp();
+    if (pos != std::streampos(-1)) {
+      body_bytes = static_cast<size_t>(pos) * sizeof(wchar_t);
+    }
+  }
+  size_t data_sz = ctx->has_body ? (sizeof(Msg) + body_bytes) : sizeof(Msg);
+  if (data_sz > buff_size)
+    data_sz = buff_size;
+
   try {
-    for (;;) {
+    _WritePipe(pipe, data_sz, pbuff);
+    ClearBufferStream();
+  } catch (...) {
+    ClearBufferStream();
+    throw;
+  }
+}
+
+void PipeServer::_ProcessPipeThread(HANDLE pipe, ServerHandler handler) {
+  try {
+    while (!m_stopping.load(std::memory_order_acquire)) {
       Res msg;
       _Receive(pipe, &msg, sizeof(msg));
-      handler(msg, [this, pipe](Msg resp) { _Send(pipe, resp); });
+      if (m_stopping.load(std::memory_order_acquire))
+        break;
+      handler(pipe, msg,
+              [this, pipe](Msg resp) { _SendServerResponse(pipe, resp); });
     }
   } catch (...) {
-    _FinalizePipe(pipe);
   }
+  _FinalizePipe(pipe);
 }
 
 // weasel::Server

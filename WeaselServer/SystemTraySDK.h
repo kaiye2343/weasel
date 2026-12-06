@@ -169,6 +169,7 @@ protected:
     time_t			m_StartTime;
     int				m_nAnimationPeriod;
     HICON			m_hSavedIcon;
+    HICON			m_hOwnedIcon;
     UINT			m_DefaultMenuItemID;
     BOOL			m_DefaultMenuItemByPos;
 	UINT			m_uCreationFlags;

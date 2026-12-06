@@ -30,6 +30,7 @@ class SwitcherSettingsDialog : public CDialogImpl<SwitcherSettingsDialog> {
 
   RimeLeversApi* api_;
   RimeSwitcherSettings* settings_;
+  RimeSchemaList available_;
   bool loaded_;
   bool modified_;
 

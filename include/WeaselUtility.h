@@ -1,4 +1,5 @@
 ﻿#pragma once
+#include <algorithm>
 #include <filesystem>
 #include <string>
 #include <sstream>
@@ -101,14 +102,10 @@ inline std::string wstring_to_string(const std::wstring& wstr,
 }
 
 inline BOOL is_wow64() {
-  DWORD errorCode;
-  if (GetSystemWow64DirectoryW(NULL, 0) == 0)
-    if ((errorCode = GetLastError()) == ERROR_CALL_NOT_IMPLEMENTED)
-      return FALSE;
-    else
-      ExitProcess((UINT)errorCode);
-  else
-    return TRUE;
+  BOOL wow64 = FALSE;
+  if (IsWow64Process(GetCurrentProcess(), &wow64))
+    return wow64;
+  return FALSE;
 }
 
 template <typename CharT>
@@ -246,6 +243,81 @@ inline LANGID get_language_id() {
 #define u8tow(x) string_to_wstring(x, CP_UTF8)
 #define acptow(x) string_to_wstring(x, CP_ACP)
 #define u8toacp(x) wtoacp(u8tow(x))
+
+inline std::wstring FormatLabelTextSafe(const wchar_t* format,
+                                        const std::wstring& label) {
+  if (!format)
+    return label + L".";
+  if (format[0] == L'\0')
+    return std::wstring();
+  std::wstring out;
+  out.reserve(label.size() + 16);
+  constexpr size_t kMaxLabelLen = 127;
+  for (size_t i = 0; format[i] != L'\0' && out.size() < kMaxLabelLen;) {
+    if (format[i] != L'%') {
+      out.push_back(format[i++]);
+      continue;
+    }
+    ++i;
+    if (format[i] == L'%') {
+      out.push_back(L'%');
+      ++i;
+      continue;
+    }
+    if (format[i] == L'\0')
+      break;
+    bool left_align = false;
+    while (format[i] == L'-' || format[i] == L'+' || format[i] == L' ' ||
+           format[i] == L'0' || format[i] == L'#') {
+      if (format[i] == L'-')
+        left_align = true;
+      ++i;
+    }
+    size_t min_width = 0;
+    while (format[i] >= L'0' && format[i] <= L'9') {
+      if (min_width < kMaxLabelLen)
+        min_width = min_width * 10 + static_cast<size_t>(format[i] - L'0');
+      ++i;
+    }
+    bool has_precision = false;
+    size_t max_chars = kMaxLabelLen;
+    if (format[i] == L'.') {
+      has_precision = true;
+      max_chars = 0;
+      ++i;
+      while (format[i] >= L'0' && format[i] <= L'9') {
+        if (max_chars < kMaxLabelLen)
+          max_chars = max_chars * 10 + static_cast<size_t>(format[i] - L'0');
+        ++i;
+      }
+    }
+    while (format[i] == L'l' || format[i] == L'h' || format[i] == L'w') {
+      ++i;
+    }
+    const wchar_t spec = format[i];
+    if (spec != L'\0')
+      ++i;
+    std::wstring piece;
+    if (spec == L'c' || spec == L'C') {
+      if (!label.empty())
+        piece.push_back(label[0]);
+    } else {
+      piece = has_precision && max_chars < label.size()
+                  ? label.substr(0, max_chars)
+                  : label;
+    }
+    if (min_width > piece.size()) {
+      const size_t pad = (std::min)(min_width - piece.size(), kMaxLabelLen);
+      if (left_align)
+        piece.append(pad, L' ');
+      else
+        piece.insert(0, pad, L' ');
+    }
+    const size_t remain = kMaxLabelLen - out.size();
+    out.append(piece, 0, (std::min)(piece.size(), remain));
+  }
+  return out;
+}
 
 class DebugStream {
  public:

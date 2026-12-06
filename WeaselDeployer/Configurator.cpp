@@ -1,4 +1,4 @@
-#include "stdafx.h"
+﻿#include "stdafx.h"
 #include "WeaselDeployer.h"
 #include "Configurator.h"
 #include "SwitcherSettingsDialog.h"
@@ -405,26 +405,29 @@ int Configurator::SyncUserData() {
   }
 
   weasel::Client client;
+  bool started_maintenance = false;
   if (client.Connect()) {
     LOG(INFO) << "Turning WeaselServer into maintenance mode.";
     client.StartMaintenance();
+    started_maintenance = true;
   }
 
+  bool synced = false;
   {
     RimeApi* rime = rime_get_api();
     if (!rime->sync_user_data()) {
       LOG(ERROR) << "Error synching user data.";
-      CloseHandle(hMutex);
-      return 1;
+    } else {
+      rime->join_maintenance_thread();
+      synced = true;
     }
-    rime->join_maintenance_thread();
   }
 
   CloseHandle(hMutex);  // should be closed before resuming service.
 
-  if (client.Connect()) {
+  if (started_maintenance && client.Connect()) {
     LOG(INFO) << "Resuming service.";
     client.EndMaintenance();
   }
-  return 0;
+  return synced ? 0 : 1;
 }

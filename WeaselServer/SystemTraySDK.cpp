@@ -107,6 +107,7 @@ void CSystemTray::Initialise() {
 
   m_uIDTimer = 0;
   m_hSavedIcon = NULL;
+  m_hOwnedIcon = NULL;
 
   m_hTargetWnd = NULL;
   m_uCreationFlags = 0;
@@ -274,6 +275,10 @@ BOOL CSystemTray::Create(HINSTANCE hInst,
 CSystemTray::~CSystemTray() {
   RemoveIcon();
   m_IconList.clear();
+  if (m_hOwnedIcon) {
+    ::DestroyIcon(m_hOwnedIcon);
+    m_hOwnedIcon = NULL;
+  }
   if (m_hWnd)
     ::DestroyWindow(m_hWnd);
 }
@@ -377,16 +382,22 @@ BOOL CSystemTray::SetIcon(LPCTSTR lpszIconName) {
   if (!hIcon)
     return FALSE;
   BOOL returnCode = SetIcon(hIcon);
-  ::DestroyIcon(hIcon);
+  if (m_hOwnedIcon && m_hOwnedIcon != hIcon)
+    ::DestroyIcon(m_hOwnedIcon);
+  m_hOwnedIcon = hIcon;
   return returnCode;
 }
 
 BOOL CSystemTray::SetIcon(UINT nIDResource) {
   HICON hIcon = (HICON)::LoadImage(m_hInstance, MAKEINTRESOURCE(nIDResource),
                                    IMAGE_ICON, 0, 0, LR_DEFAULTCOLOR);
+  if (!hIcon)
+    return FALSE;
 
   BOOL returnCode = SetIcon(hIcon);
-  ::DestroyIcon(hIcon);
+  if (m_hOwnedIcon && m_hOwnedIcon != hIcon)
+    ::DestroyIcon(m_hOwnedIcon);
+  m_hOwnedIcon = hIcon;
   return returnCode;
 }
 
@@ -744,6 +755,9 @@ LRESULT CSystemTray::OnTimer(UINT_PTR nIDEvent) {
 // and restarts. Please note that the WM_TASKBARCREATED message is only passed
 // to TOP LEVEL windows (like WM_QUERYNEWPALETTE)
 LRESULT CSystemTray::OnTaskbarCreated(WPARAM wParam, LPARAM lParam) {
+  if (!m_bHidden && !m_bRemoved) {
+    m_bShowIconPending = TRUE;
+  }
   InstallIconPending();
   return 0L;
 }
@@ -884,16 +898,16 @@ void CSystemTray::InstallIconPending() {
   if (!m_bShowIconPending || m_bHidden)
     return;
 
-  // Reset the flags to what was used at creation
-  m_tnd.uFlags = m_uCreationFlags;
+  // Reset the flags to restore message, icon and tooltip
+  m_tnd.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
 
   // Try and recreate the icon
   m_bHidden = !Shell_NotifyIcon(NIM_ADD, &m_tnd);
+  if (!m_bHidden)
+    m_bRemoved = FALSE;
 
   // If it's STILL hidden, then have another go next time...
-  m_bShowIconPending = !m_bHidden;
-
-  ASSERT(m_bHidden == FALSE);
+  m_bShowIconPending = m_bHidden;
 }
 
 /////////////////////////////////////////////////////////////////////////////
