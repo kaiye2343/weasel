@@ -251,6 +251,8 @@ class WeaselTSF : public ITfTextInputProcessorEx,
   BOOL _async_edit = false;
   BOOL _committed = false;
   BOOL _isToOpenClose = false;
+  ULONGLONG _toggleImeNextCheckTick = 0;
+  ULONGLONG _lastFocusSyncTick = 0;
   std::shared_ptr<weasel::Context> _pendingUIContext;
   weasel::Status _pendingUIStatus;
   bool _hasPendingUI = false;

@@ -197,4 +197,20 @@ class WeaselPanel
   HMONITOR m_hMonitor = NULL;
   bool m_redraw_by_monitor_change = false;
   bool m_in_resize = false;
+  struct ShadowTemplateCache {
+    std::vector<BYTE> pixels;
+    int tplW = 0;
+    int tplH = 0;
+    int capX = 0;
+    int capY = 0;
+    UINT dpi = 0;
+    int radius = -1;
+    int shadowRadius = -1;
+    int shadowOffsetX = 0;
+    int shadowOffsetY = 0;
+    int blurMarginX = -1;
+    int blurMarginY = -1;
+    COLORREF shadowColor = 0;
+  } m_shadow_cache;
+  std::vector<BYTE> m_shadow_canvas_pixels;
 };

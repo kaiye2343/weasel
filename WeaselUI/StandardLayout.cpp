@@ -50,23 +50,21 @@ void weasel::StandardLayout::GetTextSizeDW(
   lpSize->cy = (int)sz.height;
 
   if (_style.layout_type != UIStyle::LAYOUT_VERTICAL_TEXT) {
-    auto max_width = _style.max_width == 0
-                         ? textMetrics.widthIncludingTrailingWhitespace
-                         : _style.max_width;
-    HR(pDWR->CreateTextLayout(text.c_str(), (int)nCount, pTextFormat.Get(),
-                              max_width, textMetrics.height));
+    const float max_width = _style.max_width == 0
+                                ? textMetrics.widthIncludingTrailingWhitespace
+                                : static_cast<float>(_style.max_width);
+    if (_style.max_width == 0)
+      HR(pDWR->SetLayoutMaxWidth(max_width));
+    HR(pDWR->SetLayoutMaxHeight(textMetrics.height));
   } else {
-    auto max_height =
-        _style.max_height == 0 ? textMetrics.height : _style.max_height;
-    HR(pDWR->CreateTextLayout(text.c_str(), (int)nCount, pTextFormat.Get(),
-                              textMetrics.widthIncludingTrailingWhitespace,
-                              max_height));
+    const float max_height = _style.max_height == 0
+                                 ? textMetrics.height
+                                 : static_cast<float>(_style.max_height);
+    HR(pDWR->SetLayoutMaxWidth(textMetrics.widthIncludingTrailingWhitespace));
+    if (_style.max_height == 0)
+      HR(pDWR->SetLayoutMaxHeight(max_height));
   }
 
-  if (_style.layout_type == UIStyle::LAYOUT_VERTICAL_TEXT) {
-    HR(pDWR->SetLayoutReadingDirection(DWRITE_READING_DIRECTION_TOP_TO_BOTTOM));
-    HR(pDWR->SetLayoutFlowDirection(DWRITE_FLOW_DIRECTION_RIGHT_TO_LEFT));
-  }
   DWRITE_OVERHANG_METRICS overhangMetrics;
   HR(pDWR->GetLayoutOverhangMetrics(&overhangMetrics));
   {

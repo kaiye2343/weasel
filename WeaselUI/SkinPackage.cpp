@@ -46,7 +46,8 @@ int Color(const Object& o, const char* key, int fallback) {
   auto* value = o.if_contains(key);
   if (!value) return fallback;
   auto text = std::string(value->as_string().c_str());
-  if (!std::regex_match(text, std::regex("#[0-9a-fA-F]{8}")))
+  static const std::regex kColorRegex("#[0-9a-fA-F]{8}");
+  if (!std::regex_match(text, kColorRegex))
     throw std::runtime_error("Colors require #AARRGGBB");
   unsigned long c = std::stoul(text.substr(1), nullptr, 16);
   return (int)((c & 0xff00ff00) | ((c & 0xff) << 16) | ((c >> 16) & 0xff));
@@ -127,8 +128,11 @@ void ApplyStyle(const Object& spec,
     if (auto* frame = spec.if_contains("frame"); frame && !frame->is_null()) {
       const auto& f = frame->as_object();
       s.skin_frame_image = Asset(root, String(f, "path")).wstring();
-      ImageBytes(s.skin_frame_image);
       Gdiplus::Bitmap frameBitmap(s.skin_frame_image.c_str());
+      if (frameBitmap.GetLastStatus() != Gdiplus::Ok || !frameBitmap.GetWidth() ||
+          !frameBitmap.GetHeight() || frameBitmap.GetWidth() > 2048 ||
+          frameBitmap.GetHeight() > 2048)
+        throw std::runtime_error("Invalid PNG or dimensions");
       const auto& slice = f.at("slice").as_array();
       if (slice.size() != 4) throw std::runtime_error("Four frame slices required");
       for (auto& n : slice) { auto v = n.as_int64(); if (v < 0 || v > 2048) throw std::runtime_error("Invalid frame slice"); s.skin_frame_slice.push_back((int)v); }
@@ -167,9 +171,11 @@ bool PublishSkinStyle(UIStyle& style, SkinAssetPublisher& publisher,
   style = std::move(next);
   return true;
 }
-bool LoadSkinManifest(const std::filesystem::path& manifest,
-                      const std::string& variant, UIStyle& style, std::string& error,
-                      const std::filesystem::path& overrides) {
+bool LoadSkinManifestImpl(const std::filesystem::path& manifest,
+                          const std::string& variant, UIStyle& style,
+                          std::string& error,
+                          const std::filesystem::path& overrides,
+                          long long* outLayerBytes) {
   try {
     auto data = ReadObject(manifest);
     const auto version = data.at("schemaVersion").as_int64();
@@ -185,13 +191,14 @@ bool LoadSkinManifest(const std::filesystem::path& manifest,
       auto root = std::filesystem::absolute(manifest).parent_path();
       ApplyStyle(v.at("style").as_object(), root, next, false);
       if (!overrides.empty()) ApplyStyle(ReadObject(overrides), root, next, true);
-      next.skin_images.clear(); long long bytes = 0;
-      if (!next.skin_frame_image.empty()) bytes += ImageBytes(next.skin_frame_image);
+      next.skin_images.clear();
+      long long frameBytes = next.skin_frame_image.empty() ? 0 : ImageBytes(next.skin_frame_image);
+      long long layerBytes = 0;
       const auto& layers = v.at("layers").as_array();
       if (layers.size() > 8) throw std::runtime_error("Too many image layers");
       for (const auto& layer : layers) {
         const auto& l = layer.as_object(); SkinImage image;
-        image.path = Asset(root, String(l, "path")).wstring(); bytes += ImageBytes(image.path);
+        image.path = Asset(root, String(l, "path")).wstring(); layerBytes += ImageBytes(image.path);
         image.anchor = u8tow(String(l, "anchor"));
         if (image.anchor != L"top_left" && image.anchor != L"top_right" && image.anchor != L"bottom_left" && image.anchor != L"bottom_right")
           throw std::runtime_error("Unknown anchor");
@@ -199,13 +206,19 @@ bool LoadSkinManifest(const std::filesystem::path& manifest,
         image.width = Number(l, "width", 0, 1, 512); image.height = Number(l, "height", 0, 1, 512);
         image.z = Number(l, "z", 0, -100, 100); next.skin_images.push_back(image);
       }
-      if (bytes > 64LL * 1024 * 1024) throw std::runtime_error("Decoded skin exceeds 64MiB");
+      if (frameBytes + layerBytes > 64LL * 1024 * 1024) throw std::runtime_error("Decoded skin exceeds 64MiB");
       std::stable_sort(next.skin_images.begin(), next.skin_images.end(), [](const auto& a, const auto& b) { return a.z < b.z; });
       if (!next.skin_supports_annotation) next.annotation_position = 2;
+      if (outLayerBytes) *outLayerBytes = layerBytes;
       style = std::move(next); error.clear(); return true;
     }
     throw std::runtime_error("Skin variant missing");
   } catch (const std::exception& e) { error = e.what(); return false; }
+}
+bool LoadSkinManifest(const std::filesystem::path& manifest,
+                      const std::string& variant, UIStyle& style, std::string& error,
+                      const std::filesystem::path& overrides) {
+  return LoadSkinManifestImpl(manifest, variant, style, error, overrides, nullptr);
 }
 bool LoadActiveSkin(UIStyle& style, std::string& error) {
   try {
@@ -219,15 +232,20 @@ bool LoadActiveSkin(UIStyle& style, std::string& error) {
     if (state.at("schemaVersion").as_int64() != 1) throw std::runtime_error("Unsupported selection version");
     if (!state.if_contains("skinId") || state.at("skinId").is_null()) { UIStyle next = style; next.skin_supports_annotation = true; applyDisplay(next); style = std::move(next); error.clear(); return true; }
     auto id = String(state, "skinId"), version = String(state, "skinVersion");
-    if (!std::regex_match(id, std::regex("[a-z0-9][a-z0-9._-]{0,63}")) || id.find("..") != std::string::npos ||
-        !std::regex_match(version, std::regex("[0-9]+\\.[0-9]+\\.[0-9]+"))) throw std::runtime_error("Invalid skin identity");
+    static const std::regex kSkinIdRegex("[a-z0-9][a-z0-9._-]{0,63}");
+    static const std::regex kSkinVersionRegex("[0-9]+\\.[0-9]+\\.[0-9]+");
+    if (!std::regex_match(id, kSkinIdRegex) || id.find("..") != std::string::npos ||
+        !std::regex_match(version, kSkinVersionRegex)) throw std::runtime_error("Invalid skin identity");
     auto dir = root / L"skins" / std::filesystem::u8path(id) / std::filesystem::u8path(version);
     UIStyle next = style;
-    if (!LoadSkinManifest(dir / L"manifest.json", String(state, "variantId"), next, error)) return false;
+    long long layerBytes = 0;
+    if (!LoadSkinManifestImpl(dir / L"manifest.json", String(state, "variantId"), next, error, {}, &layerBytes)) return false;
+    const auto manifestFrame = next.skin_frame_image;
     if (auto* spec = state.if_contains("styleOverride"); spec && !spec->is_null()) ApplyStyle(spec->as_object(), dir, next, true);
-    long long bytes = next.skin_frame_image.empty() ? 0 : ImageBytes(next.skin_frame_image);
-    for (const auto& image : next.skin_images) bytes += ImageBytes(image.path);
-    if (bytes > 64LL * 1024 * 1024) throw std::runtime_error("Decoded skin exceeds 64MiB");
+    if (next.skin_frame_image != manifestFrame) {
+      const long long frameBytes = next.skin_frame_image.empty() ? 0 : ImageBytes(next.skin_frame_image);
+      if (frameBytes + layerBytes > 64LL * 1024 * 1024) throw std::runtime_error("Decoded skin exceeds 64MiB");
+    }
     applyDisplay(next);
     style = std::move(next); error.clear(); return true;
   } catch (const std::exception& e) { error = e.what(); return false; }

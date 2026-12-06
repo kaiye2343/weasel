@@ -148,6 +148,7 @@ void RimeWithWeaselHandler::Initialize() {
   }
 
   LOG(INFO) << "Initializing la rime.";
+  _InvalidateSkinCache();
   rime_api->initialize(NULL);
 #if 0
   if (rime_api->start_maintenance(/*full_check = */ False)) {
@@ -202,6 +203,7 @@ void RimeWithWeaselHandler::Initialize() {
 void RimeWithWeaselHandler::Finalize() {
   m_active_session = 0;
   m_disabled = true;
+  _InvalidateSkinCache();
   m_session_status_map.clear();
   LOG(INFO) << "Finalizing la rime.";
   rime_api->finalize();
@@ -291,6 +293,7 @@ DWORD RimeWithWeaselHandler::RemoveSession(WeaselSessionId ipc_id) {
 }
 
 void RimeWithWeaselHandler::UpdateColorTheme(BOOL darkMode) {
+  _InvalidateSkinCache();
   if (m_disabled) {
     m_current_dark_mode = !!darkMode;
     return;
@@ -733,11 +736,53 @@ void RimeWithWeaselHandler::_LoadSchemaSpecificSettings(
 
 bool RimeWithWeaselHandler::_PrepareSkinStyle(UIStyle& style, std::string& error) {
   try {
+    const auto root = SkinDataRoot();
+    const auto statePath = root / L"state.json";
+    const auto displayPath = root / L"display.json";
+    const auto readStamp = [](const std::filesystem::path& path) {
+      SkinFileStamp stamp;
+      std::error_code ec;
+      if (std::filesystem::exists(path, ec) && !ec) {
+        stamp.exists = true;
+        stamp.mtime = std::filesystem::last_write_time(path, ec);
+        if (!ec) stamp.size = std::filesystem::file_size(path, ec);
+        if (ec) stamp = {};
+      }
+      return stamp;
+    };
+    const auto stateStamp = readStamp(statePath);
+    const auto displayStamp = readStamp(displayPath);
+    if (m_skin_cache_valid && !(m_skin_cache_input != style) &&
+        stateStamp == m_skin_cache_state_stamp &&
+        displayStamp == m_skin_cache_display_stamp) {
+      std::error_code ec;
+      bool assetsPresent = true;
+      for (const auto& asset : SkinStyleAssets(m_skin_cache_output)) {
+        if (!std::filesystem::exists(asset, ec) || ec) {
+          assetsPresent = false;
+          break;
+        }
+      }
+      if (assetsPresent &&
+          (displayStamp.exists || !m_skin_cache_output.skin_images.empty())) {
+        const auto placementFile = m_skin_publisher
+            ? (m_skin_publisher->Root().parent_path() / L"placement.json")
+            : SkinAssetPublisher::DefaultPublishedPlacementPath();
+        if (!std::filesystem::exists(placementFile, ec) || ec)
+          assetsPresent = false;
+      }
+      if (assetsPresent) {
+        style = m_skin_cache_output;
+        error.clear();
+        return true;
+      }
+    }
+
+    const UIStyle cacheKey = style;
     UIStyle next = style;
     if (!LoadActiveSkin(next, error)) return false;
     if (!m_skin_publisher) m_skin_publisher = std::make_unique<SkinAssetPublisher>();
     if (!PublishSkinStyle(next, *m_skin_publisher, error)) return false;
-    const auto displayPath = SkinDataRoot() / L"display.json";
     std::error_code ec;
     if (std::filesystem::exists(displayPath, ec) || !next.skin_images.empty()) {
       CandidatePlacement placement;
@@ -747,6 +792,11 @@ bool RimeWithWeaselHandler::_PrepareSkinStyle(UIStyle& style, std::string& error
         return false;
       }
     }
+    m_skin_cache_input = cacheKey;
+    m_skin_cache_output = next;
+    m_skin_cache_state_stamp = stateStamp;
+    m_skin_cache_display_stamp = displayStamp;
+    m_skin_cache_valid = true;
     style = std::move(next);
     return true;
   } catch (const std::exception&) {
@@ -944,6 +994,7 @@ bool RimeWithWeaselHandler::FinishPerformanceSample() {
 bool RimeWithWeaselHandler::ReloadSkin() {
   if (m_disabled)
     return false;
+  _InvalidateSkinCache();
   UIStyle check = m_base_style;
   std::string error;
   if (!_PrepareSkinStyle(check, error)) {

@@ -4,6 +4,7 @@
 #include <WeaselSkinAssets.h>
 #include <algorithm>
 #include <cctype>
+#include <filesystem>
 #include <map>
 #include <mutex>
 #include <string>
@@ -81,6 +82,7 @@ class RimeWithWeaselHandler : public weasel::RequestHandler {
   bool _PrepareSchemaStyle(const std::string& schema_id,
                             weasel::UIStyle& style, std::string& error);
   bool _PrepareSkinStyle(weasel::UIStyle& style, std::string& error);
+  void _InvalidateSkinCache() { m_skin_cache_valid = false; }
   void _CollectSkinAssets();
   void _LoadAppInlinePreeditSet(WeaselSessionId ipc_id,
                                 bool ignore_app_name = false);
@@ -116,6 +118,20 @@ class RimeWithWeaselHandler : public weasel::RequestHandler {
   std::string m_last_app_name;
   weasel::UIStyle m_base_style;
   std::unique_ptr<weasel::SkinAssetPublisher> m_skin_publisher;
+  struct SkinFileStamp {
+    bool exists = false;
+    std::filesystem::file_time_type mtime{};
+    uintmax_t size = 0;
+    bool operator==(const SkinFileStamp& other) const {
+      return exists == other.exists && mtime == other.mtime &&
+             size == other.size;
+    }
+  };
+  bool m_skin_cache_valid = false;
+  weasel::UIStyle m_skin_cache_input;
+  weasel::UIStyle m_skin_cache_output;
+  SkinFileStamp m_skin_cache_state_stamp;
+  SkinFileStamp m_skin_cache_display_stamp;
   std::map<std::string, bool> m_show_notifications;
   std::map<std::string, bool> m_show_notifications_base;
   std::function<void()> _UpdateUICallback;

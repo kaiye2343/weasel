@@ -139,6 +139,12 @@ class DirectWriteResources {
   HRESULT SetLayoutFlowDirection(const DWRITE_FLOW_DIRECTION& direct) {
     return pTextLayout->SetFlowDirection(direct);
   }
+  HRESULT SetLayoutMaxWidth(const float& width) {
+    return pTextLayout->SetMaxWidth(width);
+  }
+  HRESULT SetLayoutMaxHeight(const float& height) {
+    return pTextLayout->SetMaxHeight(height);
+  }
   void DrawTextLayoutAt(const D2D1_POINT_2F& point) {
     pRenderTarget->DrawTextLayout(point, pTextLayout.Get(), pBrush.Get(),
                                   D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);

@@ -49,4 +49,10 @@ class CLangBarItemButton : public ITfLangBarItemButton, public ITfSource {
   weasel::UIStyle* _pStyle;
   std::wstring _current_schema_zhung_icon;
   std::wstring _current_schema_ascii_icon;
+  std::wstring _cached_zhung_icon_path;
+  std::wstring _cached_ascii_icon_path;
+  HICON _cached_zhung_hicon = NULL;
+  HICON _cached_ascii_hicon = NULL;
+  int _cached_icon_cx = 0;
+  int _cached_icon_cy = 0;
 };

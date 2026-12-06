@@ -4,6 +4,9 @@
 #include "SkinImageLoader.h"
 #include <WeaselSkin.h>
 #include <WeaselPerformance.h>
+#include <cmath>
+#include <cstdint>
+#include <cstring>
 #include <fstream>
 
 #include <utility>
@@ -134,6 +137,9 @@ void WeaselPanel::_ReleaseSkinImages() {
   m_skin_bitmaps.clear();
   m_skin_scaled_bitmaps.clear(); m_skin_scaled_sizes.clear();
   std::vector<BYTE>().swap(m_skin_base_pixels);
+  std::vector<BYTE>().swap(m_shadow_cache.pixels);
+  m_shadow_cache.tplW = m_shadow_cache.tplH = 0;
+  std::vector<BYTE>().swap(m_shadow_canvas_pixels);
   m_skin_config.clear();
   m_skin_rects.clear();
   m_skin_stamps.clear();
@@ -705,6 +711,64 @@ LRESULT WeaselPanel::OnMouseLeave(UINT uMsg,
 static const UINT kBgImageMaxSide = 2048;
 static const double kBgImageMaxPixels = 4096.0 * 1024.0;
 
+static int GaussBlurSupportRadius(int sigma) {
+  if (sigma <= 0)
+    return 0;
+  const double s = static_cast<double>(sigma);
+  const double wIdeal = sqrt((12.0 * s * s / 4.0) + 1.0);
+  int wl = static_cast<int>(floor(wIdeal));
+  if (wl % 2 == 0)
+    --wl;
+  const double mIdeal =
+      (12.0 * s * s - 4LL * wl * wl - 16LL * wl - 12LL) / (-4.0 * wl - 4.0);
+  const int m = static_cast<int>(mIdeal + 0.5);
+  int support = 0;
+  for (int i = 0; i < 4; ++i) {
+    const int sz = (i < m) ? wl : (wl + 2);
+    support += (sz - 1) / 2;
+  }
+  return support;
+}
+
+static void RenderDropShadowBitmap(Gdiplus::Bitmap& target,
+                                   int rcWidth,
+                                   int rcHeight,
+                                   int blurMarginX,
+                                   int blurMarginY,
+                                   int offX,
+                                   int offY,
+                                   int radius,
+                                   int shadowRadiusPx,
+                                   COLORREF shadowColor) {
+  CRect rect(blurMarginX + offX, blurMarginY + offY,
+             rcWidth + blurMarginX + offX, rcHeight + blurMarginY + offY);
+  BYTE r = GetRValue(shadowColor);
+  BYTE g = GetGValue(shadowColor);
+  BYTE b = GetBValue(shadowColor);
+  BYTE alpha = (BYTE)((shadowColor >> 24) & 255);
+  Gdiplus::Color shadow_color = Gdiplus::Color::MakeARGB(alpha, r, g, b);
+  {
+    Gdiplus::Graphics g_shadow(&target);
+    g_shadow.SetSmoothingMode(Gdiplus::SmoothingModeHighQuality);
+    if (offX != 0 || offY != 0) {
+      GraphicsRoundRectPath shadow_path(rect, radius);
+      Gdiplus::SolidBrush shadow_brush(shadow_color);
+      g_shadow.FillPath(&shadow_brush, &shadow_path);
+    } else {
+      int step = alpha / shadowRadiusPx / 2;
+      Gdiplus::Pen pen_shadow(shadow_color, (Gdiplus::REAL)1);
+      for (int i = 0; i < shadowRadiusPx; i++) {
+        GraphicsRoundRectPath round_path(rect, radius + 1 + i);
+        g_shadow.DrawPath(&pen_shadow, &round_path);
+        shadow_color = Gdiplus::Color::MakeARGB(alpha - i * step, r, g, b);
+        pen_shadow.SetColor(shadow_color);
+        rect.InflateRect(1, 1);
+      }
+    }
+  }
+  DoGaussianBlur(&target, (float)shadowRadiusPx, (float)shadowRadiusPx);
+}
+
 void WeaselPanel::_HighlightText(CDCHandle& dc,
                                  const CRect& rc,
                                  const COLORREF& color,
@@ -737,47 +801,138 @@ void WeaselPanel::_HighlightText(CDCHandle& dc,
   // 必须shadow_color都是非完全透明色才做绘制, 全屏状态不绘制阴影保证响应速度
   if (DPI_SCALE(m_style.shadow_radius) && COLORNOTTRANSPARENT(shadowColor) &&
       NOT_FULLSCREENLAYOUT(m_style)) {
-    CRect rect(blurMarginX + DPI_SCALE(m_style.shadow_offset_x),
-               blurMarginY + DPI_SCALE(m_style.shadow_offset_y),
-               rc.Width() + blurMarginX + DPI_SCALE(m_style.shadow_offset_x),
-               rc.Height() + blurMarginY + DPI_SCALE(m_style.shadow_offset_y));
-    BYTE r = GetRValue(shadowColor);
-    BYTE g = GetGValue(shadowColor);
-    BYTE b = GetBValue(shadowColor);
-    BYTE alpha = (BYTE)((shadowColor >> 24) & 255);
-    Gdiplus::Color shadow_color = Gdiplus::Color::MakeARGB(alpha, r, g, b);
-    std::unique_ptr<Gdiplus::Bitmap> pBitmapDropShadow(
-        new Gdiplus::Bitmap((INT)rc.Width() + blurMarginX * 2,
-                            (INT)rc.Height() + blurMarginY * 2,
-                            PixelFormat32bppPARGB));
-
-    Gdiplus::Graphics g_shadow(pBitmapDropShadow.get());
-    g_shadow.SetSmoothingMode(Gdiplus::SmoothingModeHighQuality);
-    // dropshadow, draw a roundrectangle to blur
-    if (DPI_SCALE(m_style.shadow_offset_x) != 0 ||
-        DPI_SCALE(m_style.shadow_offset_y) != 0) {
-      GraphicsRoundRectPath shadow_path(rect, radius);
-      Gdiplus::SolidBrush shadow_brush(shadow_color);
-      g_shadow.FillPath(&shadow_brush, &shadow_path);
-    }
-    // round shadow, draw multilines as base round line
-    else {
-      int step = alpha / DPI_SCALE(m_style.shadow_radius) / 2;
-      Gdiplus::Pen pen_shadow(shadow_color, (Gdiplus::REAL)1);
-      for (int i = 0; i < DPI_SCALE(m_style.shadow_radius); i++) {
-        GraphicsRoundRectPath round_path(rect, radius + 1 + i);
-        g_shadow.DrawPath(&pen_shadow, &round_path);
-        shadow_color = Gdiplus::Color::MakeARGB(alpha - i * step, r, g, b);
-        pen_shadow.SetColor(shadow_color);
-        rect.InflateRect(1, 1);
+    const int shadowRadiusPx = DPI_SCALE(m_style.shadow_radius);
+    const int offX = DPI_SCALE(m_style.shadow_offset_x);
+    const int offY = DPI_SCALE(m_style.shadow_offset_y);
+    const int fullW = (int)rc.Width() + blurMarginX * 2;
+    const int fullH = (int)rc.Height() + blurMarginY * 2;
+    const int support = GaussBlurSupportRadius(shadowRadiusPx);
+    const int capX =
+        blurMarginX + abs(offX) + radius + shadowRadiusPx + support + 8;
+    const int capY =
+        blurMarginY + abs(offY) + radius + shadowRadiusPx + support + 8;
+    const int tplW = capX * 2 + 4;
+    const int tplH = capY * 2 + 4;
+    const bool allow9Slice =
+        (type == BackType::BACKGROUND) &&
+        !GetPropW(m_hWnd, L"Weasel.DisableStaticSkinCache") &&
+        blurMarginX >= 0 && blurMarginY >= 0 && radius >= 0 && fullW >= tplW &&
+        fullH >= tplH && tplW <= 1024 && tplH <= 1024;
+    bool drew9Slice = false;
+    if (allow9Slice) {
+      const size_t tplBytes = static_cast<size_t>(tplW) * tplH * 4;
+      const bool cacheMatch =
+          m_shadow_cache.pixels.size() == tplBytes &&
+          m_shadow_cache.tplW == tplW && m_shadow_cache.tplH == tplH &&
+          m_shadow_cache.capX == capX && m_shadow_cache.capY == capY &&
+          m_shadow_cache.dpi == dpi && m_shadow_cache.radius == radius &&
+          m_shadow_cache.shadowRadius == shadowRadiusPx &&
+          m_shadow_cache.shadowOffsetX == offX &&
+          m_shadow_cache.shadowOffsetY == offY &&
+          m_shadow_cache.blurMarginX == blurMarginX &&
+          m_shadow_cache.blurMarginY == blurMarginY &&
+          m_shadow_cache.shadowColor == shadowColor;
+      if (!cacheMatch &&
+          _SkinResourceBytes() - m_shadow_cache.pixels.size() + tplBytes <=
+              64ULL * 1024 * 1024) {
+        Gdiplus::Bitmap tplBmp(tplW, tplH, PixelFormat32bppPARGB);
+        if (tplBmp.GetLastStatus() == Gdiplus::Ok) {
+          RenderDropShadowBitmap(tplBmp, tplW - blurMarginX * 2,
+                                 tplH - blurMarginY * 2, blurMarginX,
+                                 blurMarginY, offX, offY, radius,
+                                 shadowRadiusPx, shadowColor);
+          Gdiplus::BitmapData data{};
+          Gdiplus::Rect lockRect(0, 0, tplW, tplH);
+          if (tplBmp.LockBits(&lockRect, Gdiplus::ImageLockModeRead,
+                              PixelFormat32bppPARGB, &data) == Gdiplus::Ok) {
+            try {
+              m_shadow_cache.pixels.resize(tplBytes);
+              const BYTE* srcBase = static_cast<const BYTE*>(data.Scan0);
+              for (int y = 0; y < tplH; ++y) {
+                std::memcpy(
+                    m_shadow_cache.pixels.data() + static_cast<size_t>(y) * tplW * 4,
+                    srcBase + static_cast<ptrdiff_t>(y) * data.Stride,
+                    static_cast<size_t>(tplW) * 4);
+              }
+              m_shadow_cache.tplW = tplW;
+              m_shadow_cache.tplH = tplH;
+              m_shadow_cache.capX = capX;
+              m_shadow_cache.capY = capY;
+              m_shadow_cache.dpi = dpi;
+              m_shadow_cache.radius = radius;
+              m_shadow_cache.shadowRadius = shadowRadiusPx;
+              m_shadow_cache.shadowOffsetX = offX;
+              m_shadow_cache.shadowOffsetY = offY;
+              m_shadow_cache.blurMarginX = blurMarginX;
+              m_shadow_cache.blurMarginY = blurMarginY;
+              m_shadow_cache.shadowColor = shadowColor;
+            } catch (const std::bad_alloc&) {
+              std::vector<BYTE>().swap(m_shadow_cache.pixels);
+              m_shadow_cache.tplW = m_shadow_cache.tplH = 0;
+            }
+            tplBmp.UnlockBits(&data);
+          }
+        }
+      }
+      if (m_shadow_cache.pixels.size() == tplBytes) {
+        try {
+          const size_t fullBytes = static_cast<size_t>(fullW) * fullH * 4;
+          if (m_shadow_canvas_pixels.capacity() > 8ULL * 1024 * 1024 &&
+              fullBytes <= 8ULL * 1024 * 1024) {
+            std::vector<BYTE>().swap(m_shadow_canvas_pixels);
+          }
+          m_shadow_canvas_pixels.resize(fullBytes);
+          const size_t midCount = static_cast<size_t>(fullW - capX * 2);
+          const size_t capRowBytes = static_cast<size_t>(capX) * 4;
+          const size_t fullRowBytes = static_cast<size_t>(fullW) * 4;
+          const size_t tplRowBytes = static_cast<size_t>(tplW) * 4;
+          auto expandRow = [&](const BYTE* srcRow, BYTE* dstRow) {
+            std::memcpy(dstRow, srcRow, capRowBytes);
+            uint32_t midPx = 0;
+            std::memcpy(&midPx, srcRow + static_cast<size_t>(capX + 1) * 4, 4);
+            std::fill_n(reinterpret_cast<uint32_t*>(dstRow + capRowBytes),
+                        midCount, midPx);
+            std::memcpy(dstRow + static_cast<size_t>(fullW - capX) * 4,
+                        srcRow + static_cast<size_t>(tplW - capX) * 4,
+                        capRowBytes);
+          };
+          for (int y = 0; y < capY; ++y) {
+            expandRow(m_shadow_cache.pixels.data() + y * tplRowBytes,
+                      m_shadow_canvas_pixels.data() + y * fullRowBytes);
+          }
+          BYTE* midFirstRow =
+              m_shadow_canvas_pixels.data() + capY * fullRowBytes;
+          expandRow(m_shadow_cache.pixels.data() + (capY + 1) * tplRowBytes,
+                    midFirstRow);
+          for (int y = capY + 1; y < fullH - capY; ++y) {
+            std::memcpy(m_shadow_canvas_pixels.data() + y * fullRowBytes,
+                        midFirstRow, fullRowBytes);
+          }
+          for (int y = 0; y < capY; ++y) {
+            expandRow(
+                m_shadow_cache.pixels.data() + (tplH - capY + y) * tplRowBytes,
+                m_shadow_canvas_pixels.data() + (fullH - capY + y) * fullRowBytes);
+          }
+          Gdiplus::Bitmap shadowView(fullW, fullH, static_cast<INT>(fullRowBytes),
+                                     PixelFormat32bppPARGB,
+                                     m_shadow_canvas_pixels.data());
+          g_back.DrawImage(&shadowView, rc.left - blurMarginX,
+                           rc.top - blurMarginY);
+          drew9Slice = true;
+        } catch (const std::bad_alloc&) {
+          std::vector<BYTE>().swap(m_shadow_canvas_pixels);
+        }
       }
     }
-    DoGaussianBlur(pBitmapDropShadow.get(),
-                   (float)DPI_SCALE(m_style.shadow_radius),
-                   (float)DPI_SCALE(m_style.shadow_radius));
-
-    g_back.DrawImage(pBitmapDropShadow.get(), rc.left - blurMarginX,
-                     rc.top - blurMarginY);
+    if (!drew9Slice && fullW > 0 && fullH > 0) {
+      std::unique_ptr<Gdiplus::Bitmap> pBitmapDropShadow(
+          new Gdiplus::Bitmap(fullW, fullH, PixelFormat32bppPARGB));
+      RenderDropShadowBitmap(*pBitmapDropShadow, (int)rc.Width(),
+                             (int)rc.Height(), blurMarginX, blurMarginY, offX,
+                             offY, radius, shadowRadiusPx, shadowColor);
+      g_back.DrawImage(pBitmapDropShadow.get(), rc.left - blurMarginX,
+                       rc.top - blurMarginY);
+    }
   }
 
   // 必须back_color非完全透明才绘制
@@ -1615,7 +1770,7 @@ void WeaselPanel::_DrawAnnotationSeparators(CDCHandle dc) {
 }
 
 uint64_t WeaselPanel::_SkinResourceBytes() const {
-  uint64_t bytes = m_skin_base_pixels.size();
+  uint64_t bytes = m_skin_base_pixels.size() + m_shadow_cache.pixels.size();
   for (const auto& bitmap : m_skin_bitmaps)
     if (bitmap) bytes += uint64_t(bitmap->GetWidth()) * bitmap->GetHeight() * 4;
   for (const auto& bitmap : m_skin_scaled_bitmaps)
@@ -1775,16 +1930,38 @@ LRESULT WeaselPanel::OnDestroy(UINT uMsg,
   if (ptimer == UINT_PTR(this))
     ptimer = 0;
   m_hoverIndex = -1;
-  _ReleaseSkinImages();
+  bool keepImmutableSkin =
+      !m_skin_config.empty() && m_skin_bitmaps.size() == m_skin_config.size();
+  for (const auto& image : m_skin_config) {
+    if (!IsImmutableDigestAssetPath(image.path)) {
+      keepImmutableSkin = false;
+      break;
+    }
+  }
+  if (keepImmutableSkin) {
+    std::vector<BYTE>().swap(m_skin_base_pixels);
+    std::vector<BYTE>().swap(m_shadow_canvas_pixels);
+    m_skin_rects.clear();
+    m_skin_origin = CPoint(0, 0);
+    m_skin_size = CSize(0, 0);
+    m_skin_retry_after = 0;
+    m_skin_stat_next_tick = 0;
+    m_skin_load_failed = false;
+  } else {
+    _ReleaseSkinImages();
+  }
   m_lastMousePos = {-1, -1};
   m_hasMousePos = false;
   m_sticky = false;
   m_has_caret = false;
   delete m_layout;
   m_layout = NULL;
-  delete m_bg_image;
-  m_bg_image = NULL;
-  m_bg_image_path.clear();  // 图已释放，路径缓存同步失效，否则新窗口永不重载
+  if (!(m_bg_image && !m_bg_image_stale &&
+        IsImmutableDigestAssetPath(m_bg_image_path))) {
+    delete m_bg_image;
+    m_bg_image = NULL;
+    m_bg_image_path.clear();  // 图已释放，路径缓存同步失效，否则新窗口永不重载
+  }
   return 0;
 }
 

@@ -72,6 +72,14 @@ CLangBarItemButton::CLangBarItemButton(WeaselTSF* pTextService,
 }
 
 CLangBarItemButton::~CLangBarItemButton() {
+  if (_cached_zhung_hicon) {
+    DestroyIcon(_cached_zhung_hicon);
+    _cached_zhung_hicon = NULL;
+  }
+  if (_cached_ascii_hicon) {
+    DestroyIcon(_cached_ascii_hicon);
+    _cached_ascii_hicon = NULL;
+  }
   DllRelease();
 }
 
@@ -227,26 +235,50 @@ STDMETHODIMP CLangBarItemButton::GetIcon(HICON* phIcon) {
       _pStyle ? _pStyle->current_ascii_icon : _current_schema_ascii_icon;
   const std::wstring zhungIcon =
       _pStyle ? _pStyle->current_zhung_icon : _current_schema_zhung_icon;
+  const int cx = GetSystemMetrics(SM_CXSMICON);
+  const int cy = GetSystemMetrics(SM_CYSMICON);
+  if (_cached_icon_cx != cx || _cached_icon_cy != cy) {
+    if (_cached_zhung_hicon) {
+      DestroyIcon(_cached_zhung_hicon);
+      _cached_zhung_hicon = NULL;
+    }
+    if (_cached_ascii_hicon) {
+      DestroyIcon(_cached_ascii_hicon);
+      _cached_ascii_hicon = NULL;
+    }
+    _cached_zhung_icon_path.clear();
+    _cached_ascii_icon_path.clear();
+    _cached_icon_cx = cx;
+    _cached_icon_cy = cy;
+  }
+  auto loadCachedFileIcon = [&](const std::wstring& path,
+                                std::wstring& cachedPath,
+                                HICON& cachedIcon) -> HICON {
+    if (!cachedIcon || cachedPath != path) {
+      if (cachedIcon) {
+        DestroyIcon(cachedIcon);
+        cachedIcon = NULL;
+      }
+      cachedIcon = (HICON)LoadImageW(NULL, path.c_str(), IMAGE_ICON, cx, cy,
+                                     LR_LOADFROMFILE);
+      cachedPath = cachedIcon ? path : std::wstring();
+    }
+    return cachedIcon ? CopyIcon(cachedIcon) : NULL;
+  };
   if (ascii_mode) {
     if (asciiIcon.empty())
       *phIcon = (HICON)LoadImageW(g_hInst, MAKEINTRESOURCEW(IDI_EN), IMAGE_ICON,
-                                  GetSystemMetrics(SM_CXSMICON),
-                                  GetSystemMetrics(SM_CYSMICON), LR_SHARED);
+                                  cx, cy, LR_SHARED);
     else
-      *phIcon =
-          (HICON)LoadImageW(NULL, asciiIcon.c_str(), IMAGE_ICON,
-                            GetSystemMetrics(SM_CXSMICON),
-                            GetSystemMetrics(SM_CYSMICON), LR_LOADFROMFILE);
+      *phIcon = loadCachedFileIcon(asciiIcon, _cached_ascii_icon_path,
+                                   _cached_ascii_hicon);
   } else {
     if (zhungIcon.empty())
       *phIcon = (HICON)LoadImageW(g_hInst, MAKEINTRESOURCEW(IDI_ZH), IMAGE_ICON,
-                                  GetSystemMetrics(SM_CXSMICON),
-                                  GetSystemMetrics(SM_CYSMICON), LR_SHARED);
+                                  cx, cy, LR_SHARED);
     else
-      *phIcon =
-          (HICON)LoadImageW(NULL, zhungIcon.c_str(), IMAGE_ICON,
-                            GetSystemMetrics(SM_CXSMICON),
-                            GetSystemMetrics(SM_CYSMICON), LR_LOADFROMFILE);
+      *phIcon = loadCachedFileIcon(zhungIcon, _cached_zhung_icon_path,
+                                   _cached_zhung_hicon);
   }
   return (*phIcon == NULL) ? E_FAIL : S_OK;
 }
