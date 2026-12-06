@@ -1,4 +1,4 @@
-#include <atlbase.h>
+﻿#include <atlbase.h>
 #include <atlwin.h>
 #include <wtl/atlapp.h>
 #include <wtl/atlgdi.h>
@@ -614,42 +614,61 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
   bool performance_test = count == 2 && !wcscmp(args[1], L"--performance-test");
   bool performance_probe_test = count == 2 && !wcscmp(args[1], L"--performance-probe-test");
   bool invalid_probe_options = false;
+  bool invalid_cli_options = false;
   bool probe_options_given = false;
-  if (count > 1 && (!wcscmp(args[count - 1], L"--probe-duration") ||
-                    !wcscmp(args[count - 1], L"--probe-revision"))) invalid_probe_options = true;
   bool placement_test = count == 2 && !wcscmp(args[1], L"--placement-test");
-  for (int i = 1; i + 1 < count; i += 2) {
-    if (!wcscmp(args[i], L"--manifest")) manifest = args[i + 1];
-    if (!wcscmp(args[i], L"--variant")) variant = wtou8(args[i + 1]);
-    if (!wcscmp(args[i], L"--style-overrides")) overrides = args[i + 1];
-    if (!wcscmp(args[i], L"--display-preferences")) display_preferences = args[i + 1];
-    if (!wcscmp(args[i], L"--smoke")) smoke_frames = 20;
-    if (!wcscmp(args[i], L"--redraw-test")) redraw_test = true;
-    if (!wcscmp(args[i], L"--performance-test")) performance_test = true;
-    if (!wcscmp(args[i], L"--performance-probe-test")) performance_probe_test = true;
-    if (!wcscmp(args[i], L"--probe-revision")) { probe_options_given = true; probe_revision = wtou8(args[i + 1]); }
-    if (!wcscmp(args[i], L"--probe-duration")) {
-      probe_options_given = true;
-      const std::wstring seconds = args[i + 1];
-      unsigned value = 0;
-      if (seconds.empty() || seconds.size() > 3) invalid_probe_options = true;
-      else for (wchar_t digit : seconds) {
-        if (digit < L'0' || digit > L'9') { invalid_probe_options = true; break; }
-        value = value * 10 + static_cast<unsigned>(digit - L'0');
+  const bool standalone_test =
+      layout_test || preference_test || redraw_test || performance_test ||
+      performance_probe_test || placement_test;
+  if (!standalone_test) {
+    for (int i = 1; i < count; i += 2) {
+      if (i + 1 >= count) {
+        invalid_cli_options = true;
+        break;
       }
-      if (value < 1 || value > 120) invalid_probe_options = true;
-      else probe_duration_seconds = value;
+      const wchar_t* opt = args[i];
+      const wchar_t* val = args[i + 1];
+      if (wcsncmp(val, L"--", 2) == 0) {
+        invalid_cli_options = true;
+        break;
+      }
+      if (!wcscmp(opt, L"--manifest")) manifest = val;
+      else if (!wcscmp(opt, L"--variant")) variant = wtou8(val);
+      else if (!wcscmp(opt, L"--style-overrides")) overrides = val;
+      else if (!wcscmp(opt, L"--display-preferences")) display_preferences = val;
+      else if (!wcscmp(opt, L"--smoke")) smoke_frames = 20;
+      else if (!wcscmp(opt, L"--redraw-test")) redraw_test = true;
+      else if (!wcscmp(opt, L"--performance-test")) performance_test = true;
+      else if (!wcscmp(opt, L"--performance-probe-test")) performance_probe_test = true;
+      else if (!wcscmp(opt, L"--probe-revision")) { probe_options_given = true; probe_revision = wtou8(val); }
+      else if (!wcscmp(opt, L"--probe-duration")) {
+        probe_options_given = true;
+        const std::wstring seconds = val;
+        unsigned value = 0;
+        if (seconds.empty() || seconds.size() > 3) invalid_probe_options = true;
+        else for (wchar_t digit : seconds) {
+          if (digit < L'0' || digit > L'9') { invalid_probe_options = true; break; }
+          value = value * 10 + static_cast<unsigned>(digit - L'0');
+        }
+        if (value < 1 || value > 120) invalid_probe_options = true;
+        else probe_duration_seconds = value;
+      }
+      else if (!wcscmp(opt, L"--placement-test")) placement_test = true;
+      else { invalid_cli_options = true; break; }
     }
-    if (!wcscmp(args[i], L"--placement-test")) placement_test = true;
   }
   LocalFree(args);
   if (probe_revision != "unknown" && (probe_revision.size() != 40 ||
       !std::all_of(probe_revision.begin(), probe_revision.end(), [](char c) {
         return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
       }))) invalid_probe_options = true;
-  if (invalid_probe_options || (probe_options_given && !performance_probe_test)) {
+  if (invalid_cli_options || invalid_probe_options ||
+      (probe_options_given && !performance_probe_test)) {
     _Module.Term(); CoUninitialize(); return 2;
   }
+  const bool automated_run =
+      smoke_frames > 0 || layout_test || preference_test || redraw_test ||
+      performance_test || performance_probe_test || placement_test;
   WNDCLASSW cls{}; cls.hInstance = instance; cls.lpfnWndProc = WindowProc;
   cls.lpszClassName = L"ShorekeeperNativePreview"; cls.hCursor = LoadCursor(nullptr, IDC_ARROW);
   cls.hbrBackground = (HBRUSH)(COLOR_WINDOW + 1); RegisterClassW(&cls);
@@ -677,7 +696,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
   }
   std::string error;
   if (!manifest.empty() && !weasel::LoadSkinManifest(manifest, variant, style, error, overrides)) {
-    MessageBoxW(window, u8tow(error).c_str(), L"皮肤加载失败", MB_ICONERROR);
+    if (automated_run) std::ofstream("preview-error.log") << "manifest: " << error << '\n';
+    else MessageBoxW(window, u8tow(error).c_str(), L"皮肤加载失败", MB_ICONERROR);
     DestroyWindow(window); _Module.Term(); CoUninitialize(); return 1;
   }
   // Explicitly opt the placement regression into the enhanced path it tests.
@@ -690,7 +710,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
   if (display_preferences.empty()) display_preferences = previewLogs / L"display.json";
   ui.SetPlacementPreferencesPath(display_preferences);
   if (!weasel::LoadDisplayPreferences(display_preferences, style, error)) {
-    MessageBoxW(window, u8tow(error).c_str(), L"显示偏好加载失败", MB_ICONERROR);
+    if (automated_run) std::ofstream("preview-error.log") << "display: " << error << '\n';
+    else MessageBoxW(window, u8tow(error).c_str(), L"显示偏好加载失败", MB_ICONERROR);
     DestroyWindow(window); _Module.Term(); CoUninitialize(); return 1;
   }
   status.composing = true; status.schema_id = L"preview"; status.schema_name = L"隔离预览";

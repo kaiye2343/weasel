@@ -1,6 +1,8 @@
 using System.Diagnostics;
 using System.IO.Compression;
 using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
 using YamlDotNet.RepresentationModel;
 
 namespace Shorekeeper.Core;
@@ -9,21 +11,41 @@ public sealed class RimeOperationException(string operation, int exitCode) : IOE
 {
     public int ExitCode { get; } = exitCode;
 }
-public sealed class RimeProcess(string directory) : IRimeRunner
+public sealed class RimeProcess(string directory, TimeSpan? defaultTimeout = null) : IRimeRunner
 {
+    readonly TimeSpan timeout = defaultTimeout ?? TimeSpan.FromSeconds(60);
     public async Task RunAsync(string operation, CancellationToken cancellation = default)
     {
-        if (operation is not ("sync" or "deploy" or "skin-reload" or "diagnostics")) throw new ArgumentException("Unknown Rime operation");
-        string exe = Path.Combine(Path.GetFullPath(directory), operation is "skin-reload" or "diagnostics" ? "WeaselServer.exe" : "WeaselDeployer.exe");
+        if (operation is not ("sync" or "deploy" or "skin-reload" or "diagnostics" or "performance-start" or "performance-finish"))
+            throw new ArgumentException("Unknown Rime operation");
+        bool isServerOp = operation is "skin-reload" or "diagnostics" or "performance-start" or "performance-finish";
+        string exe = Path.Combine(Path.GetFullPath(directory), isServerOp ? "WeaselServer.exe" : "WeaselDeployer.exe");
         if (!File.Exists(exe)) throw new FileNotFoundException("未找到小狼毫组件。", exe);
         var start = new ProcessStartInfo(exe) { UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = directory };
         start.ArgumentList.Add("/" + operation);
         using var process = Process.Start(start) ?? throw new IOException("无法启动小狼毫工具。");
-        try { await process.WaitForExitAsync(cancellation); }
-        catch (OperationCanceledException) { throw new IOException("等待已取消；请确认官方工具是否仍在运行，再重试。"); }
+        using var timeoutCts = new CancellationTokenSource(timeout);
+        using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(cancellation, timeoutCts.Token);
+        try { await process.WaitForExitAsync(linkedCts.Token); }
+        catch (OperationCanceledException)
+        {
+            try { if (!process.HasExited) process.Kill(entireProcessTree: true); } catch { }
+            if (timeoutCts.IsCancellationRequested && !cancellation.IsCancellationRequested)
+                throw new IOException($"小狼毫操作超时（>{timeout.TotalSeconds:0}秒）：{operation}。");
+            throw new IOException("等待已取消；请确认官方工具是否仍在运行，再重试。");
+        }
         if (process.ExitCode != 0) throw new RimeOperationException(operation, process.ExitCode);
     }
 }
+public sealed record DiagnosticsBuildHealth(
+    bool DefaultBuildExists,
+    bool WeaselBuildExists,
+    bool StaleDeployDetected,
+    IReadOnlyList<string> EnabledSchemas,
+    IReadOnlyList<string> MissingSchemas,
+    IReadOnlyList<string> MissingPrisms,
+    string? InspectionError);
+
 public static class RimeSnapshots
 {
     public static void RequireDefaultSyncDirectory(string root)
@@ -92,30 +114,188 @@ public static class RimeSnapshots
         await runner.RunAsync("sync");
     }
     static bool RegexName(string name) => System.Text.RegularExpressions.Regex.IsMatch(name, "^((wanxiang|shortcuts)_[a-z0-9_]+\\.(schema|custom)\\.yaml|[a-z0-9_]+\\.dict\\.yaml|shortcuts_[a-z0-9_]+\\.txt)$");
-    public static string CollectDiagnostics(string root, string storage, bool runtimeCaptured = false)
+
+    public static DiagnosticsBuildHealth InspectBuildHealth(string root)
     {
-        string directory = Path.Combine(storage, "diagnostics", DateTime.Now.ToString("yyyyMMdd-HHmmss-fffffff")); Directory.CreateDirectory(directory);
+        string fullRoot = Path.GetFullPath(root);
+        string buildDir = Path.Combine(fullRoot, "build");
+        string defaultBuild = Path.Combine(buildDir, "default.yaml");
+        string weaselBuild = Path.Combine(buildDir, "weasel.yaml");
+        bool defaultExists = File.Exists(defaultBuild);
+        bool weaselExists = File.Exists(weaselBuild);
+        bool stale = !defaultExists;
+        if (defaultExists && Directory.Exists(fullRoot))
+        {
+            DateTime buildTime = File.GetLastWriteTimeUtc(defaultBuild).AddSeconds(1);
+            foreach (string file in Directory.EnumerateFiles(fullRoot, "*.yaml", SearchOption.TopDirectoryOnly))
+            {
+                string name = Path.GetFileName(file);
+                if (name is "user.yaml" or "installation.yaml") continue;
+                if ((name.EndsWith(".custom.yaml", StringComparison.OrdinalIgnoreCase) ||
+                     name.EndsWith(".schema.yaml", StringComparison.OrdinalIgnoreCase)) &&
+                    File.GetLastWriteTimeUtc(file) > buildTime)
+                {
+                    stale = true;
+                    break;
+                }
+            }
+        }
+        var enabled = new List<string>();
+        var missingSchemas = new List<string>();
+        var missingPrisms = new List<string>();
+        string? error = null;
+        try
+        {
+            foreach (var schema in new RimeSettings(fullRoot).Schemas().Where(s => s.Enabled))
+            {
+                enabled.Add(schema.Id);
+                string builtSchema = Path.Combine(buildDir, schema.Id + ".schema.yaml");
+                if (!File.Exists(builtSchema)) missingSchemas.Add(schema.Id);
+                string prism = Path.Combine(buildDir, schema.Id + ".prism.bin");
+                if (!File.Exists(prism)) missingPrisms.Add(schema.Id);
+            }
+        }
+        catch (Exception ex) { error = ex.Message; }
+        return new(defaultExists, weaselExists, stale, enabled, missingSchemas, missingPrisms, error);
+    }
+
+    public static string CollectDiagnostics(string root, string storage, bool runtimeCaptured = false, bool redactPaths = false, string? tempLogsOverride = null)
+    {
+        string fullRoot = Path.GetFullPath(root);
+        string fullStorage = Path.GetFullPath(storage);
+        string directory = Path.Combine(fullStorage, "diagnostics", DateTime.Now.ToString("yyyyMMdd-HHmmss-fffffff"));
+        Directory.CreateDirectory(directory);
+        string MaybeRedact(string? value) => value == null ? "" : redactPaths ? SkinDiagnostics.RedactText(value, fullRoot, fullStorage) : value;
+
+        var liveServerPids = new HashSet<int>();
         var metadata = new List<object>();
         foreach (var process in Process.GetProcessesByName("WeaselServer"))
         {
-            using (process) try { metadata.Add(new { process.Id, process.StartTime, Executable = process.MainModule?.FileName, Version = process.MainModule?.FileVersionInfo.FileVersion }); } catch { metadata.Add(new { process.Id, Access = "unavailable" }); }
+            using (process)
+            {
+                liveServerPids.Add(process.Id);
+                try
+                {
+                    var (isElevated, integrity) = SkinDiagnostics.QueryProcessSecurity(process.Id);
+                    string? exePath = process.MainModule?.FileName;
+                    metadata.Add(new
+                    {
+                        process.Id,
+                        process.StartTime,
+                        Executable = exePath == null ? null : MaybeRedact(exePath),
+                        Version = process.MainModule?.FileVersionInfo.FileVersion,
+                        IsElevated = isElevated,
+                        Integrity = integrity
+                    });
+                }
+                catch
+                {
+                    var (isElevated, integrity) = SkinDiagnostics.QueryProcessSecurity(process.Id);
+                    metadata.Add(new { process.Id, Access = "unavailable", IsElevated = isElevated, Integrity = integrity });
+                }
+            }
         }
         SkinJson.WriteAtomic(Path.Combine(directory, "processes.json"), metadata);
-        string runtime = Path.Combine(storage, "runtime.json");
-        if (runtimeCaptured && File.Exists(runtime)) File.Copy(runtime, Path.Combine(directory, "runtime.json"));
-        SkinJson.WriteAtomic(Path.Combine(directory, "capture-status.json"), new { RuntimeCaptured = runtimeCaptured, CapturedAtUtc = DateTime.UtcNow });
+
+        string? rootFinal = SkinDiagnostics.ResolveFinalPath(fullRoot);
+        string? storageFinal = SkinDiagnostics.ResolveFinalPath(fullStorage);
+        SkinJson.WriteAtomic(Path.Combine(directory, "paths.json"), new
+        {
+            RimeRootLogical = MaybeRedact(fullRoot),
+            RimeRootPhysical = rootFinal == null ? null : MaybeRedact(rootFinal),
+            StorageRootLogical = MaybeRedact(fullStorage),
+            StorageRootPhysical = storageFinal == null ? null : MaybeRedact(storageFinal)
+        });
+
+        bool runtimeVerified = false;
+        string runtime = Path.Combine(fullStorage, "runtime.json");
+        if (runtimeCaptured && File.Exists(runtime))
+        {
+            try
+            {
+                string rawRuntime = File.ReadAllText(runtime, Encoding.UTF8);
+                using var doc = JsonDocument.Parse(rawRuntime);
+                int pid = doc.RootElement.TryGetProperty("pid", out var pidProp) && pidProp.TryGetInt32(out int p) ? p : 0;
+                long capturedMs = doc.RootElement.TryGetProperty("capturedAtUnixMs", out var tsProp) && tsProp.TryGetInt64(out long ts) ? ts : 0;
+                long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+                runtimeVerified = pid > 0 && liveServerPids.Contains(pid) && Math.Abs(nowMs - capturedMs) <= 120_000;
+                string outRuntime = redactPaths ? SkinDiagnostics.RedactJson(rawRuntime, fullRoot, fullStorage) : rawRuntime;
+                File.WriteAllText(Path.Combine(directory, "runtime.json"), outRuntime, new UTF8Encoding(false));
+            }
+            catch
+            {
+                if (redactPaths)
+                    File.WriteAllText(Path.Combine(directory, "runtime.json"), MaybeRedact(File.ReadAllText(runtime, Encoding.UTF8)), new UTF8Encoding(false));
+                else
+                    File.Copy(runtime, Path.Combine(directory, "runtime.json"), true);
+            }
+        }
+
+        bool perfIncluded = false;
+        string perfSample = Path.Combine(fullStorage, "performance-sample.json");
+        if (File.Exists(perfSample))
+        {
+            string rawPerf = File.ReadAllText(perfSample, Encoding.UTF8);
+            string outPerf = redactPaths ? SkinDiagnostics.RedactJson(rawPerf, fullRoot, fullStorage) : rawPerf;
+            File.WriteAllText(Path.Combine(directory, "performance-sample.json"), outPerf, new UTF8Encoding(false));
+            perfIncluded = true;
+        }
+
+        var buildHealth = InspectBuildHealth(fullRoot);
+        SkinJson.WriteAtomic(Path.Combine(directory, "build-health.json"), buildHealth);
+        SkinJson.WriteAtomic(Path.Combine(directory, "capture-status.json"), new
+        {
+            RuntimeCaptured = runtimeCaptured,
+            RuntimeVerified = runtimeVerified,
+            PerformanceSampleIncluded = perfIncluded,
+            Redacted = redactPaths,
+            CapturedAtUtc = DateTime.UtcNow
+        });
+
         var hashes = new Dictionary<string, string>();
         foreach (string rel in new[] { "installation.yaml", "user.yaml", "default.custom.yaml", "weasel.custom.yaml", "build/default.yaml", "build/weasel.yaml" })
         {
-            string file = Path.Combine(root, rel); if (!File.Exists(file)) continue;
-            File.Copy(file, Path.Combine(directory, rel.Replace('/', '_')));
-            using var stream = File.OpenRead(file); hashes[rel] = Convert.ToHexString(SHA256.HashData(stream));
+            string file = Path.Combine(fullRoot, rel); if (!File.Exists(file)) continue;
+            using var stream = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            using var ms = new MemoryStream();
+            stream.CopyTo(ms);
+            byte[] rawBytes = ms.ToArray();
+            hashes[rel] = Convert.ToHexString(SHA256.HashData(rawBytes));
+            string copyDest = Path.Combine(directory, rel.Replace('/', '_'));
+            if (redactPaths)
+                File.WriteAllText(copyDest, MaybeRedact(Encoding.UTF8.GetString(rawBytes)), new UTF8Encoding(false));
+            else
+                File.WriteAllBytes(copyDest, rawBytes);
         }
-        string logs = Path.Combine(Path.GetTempPath(), "rime.weasel");
-        if (Directory.Exists(logs)) foreach (var file in new DirectoryInfo(logs).EnumerateFiles().OrderByDescending(f => f.LastWriteTimeUtc).Take(20))
-            if (file.Length < 20 * 1024 * 1024) try { File.Copy(file.FullName, Path.Combine(directory, file.Name)); } catch (IOException) { }
+
+        string logs = tempLogsOverride ?? Path.Combine(Path.GetTempPath(), "rime.weasel");
+        const int maxLogTailBytes = 2 * 1024 * 1024;
+        if (Directory.Exists(logs))
+        {
+            foreach (var file in new DirectoryInfo(logs).EnumerateFiles()
+                .Where(f => (f.Attributes & FileAttributes.ReparsePoint) == 0)
+                .OrderByDescending(f => f.LastWriteTimeUtc).Take(20))
+            {
+                try
+                {
+                    using var input = new FileStream(file.FullName, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                    long len = input.Length;
+                    if (len > maxLogTailBytes) input.Seek(len - maxLogTailBytes, SeekOrigin.Begin);
+                    using var ms = new MemoryStream();
+                    byte[] buf = new byte[8192]; int remaining = maxLogTailBytes, read;
+                    while (remaining > 0 && (read = input.Read(buf, 0, Math.Min(remaining, buf.Length))) > 0)
+                    { ms.Write(buf, 0, read); remaining -= read; }
+                    string destFile = Path.Combine(directory, file.Name);
+                    if (redactPaths)
+                        File.WriteAllText(destFile, MaybeRedact(Encoding.UTF8.GetString(ms.ToArray())), new UTF8Encoding(false));
+                    else
+                        File.WriteAllBytes(destFile, ms.ToArray());
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+            }
+        }
         SkinJson.WriteAtomic(Path.Combine(directory, "config-hashes.json"), hashes);
-        SkinDiagnostics.Collect(storage, directory);
+        SkinDiagnostics.Collect(fullStorage, directory, redactPaths);
         return directory;
     }
 }

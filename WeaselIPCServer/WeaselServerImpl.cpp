@@ -517,7 +517,17 @@ void ServerImpl::HandlePipeMessage(HANDLE client_pipe,
     _result = m_pRequestHandler && m_pRequestHandler->ReloadSkin();
     break;
   case WEASEL_IPC_DIAGNOSTICS:
-    _result = m_pRequestHandler && m_pRequestHandler->SaveDiagnostics();
+    if (!m_pRequestHandler) {
+      _result = 0;
+    } else if (wParam == 1) {
+      _result = m_pRequestHandler->StartPerformanceSample(lParam ? lParam : 30)
+                    ? 1
+                    : 0;
+    } else if (wParam == 2) {
+      _result = m_pRequestHandler->FinishPerformanceSample() ? 1 : 0;
+    } else {
+      _result = m_pRequestHandler->SaveDiagnostics() ? 1 : 0;
+    }
     break;
   END_MAP_PIPE_MSG_HANDLE(result);
 

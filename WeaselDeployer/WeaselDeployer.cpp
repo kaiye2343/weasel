@@ -77,6 +77,7 @@ int wmain(int argc, wchar_t* argv[]) {
     DetachGuiConsole();
   }
 
+  LoadWeaselLogLevelFromRegistry();
   HINSTANCE hInstance = GetModuleHandle(NULL);
   LANGID langId = get_language_id();
   SetThreadUILanguage(langId);
@@ -151,6 +152,10 @@ static int Run(int argc, wchar_t* argv[]) {
     return configurator.SyncUserData();
   }
 
-  bool installing = IsOption(args.front(), L"/install") && args.size() == 1;
-  return configurator.Run(installing);
+  if (IsOption(args.front(), L"/install") && args.size() == 1) {
+    return configurator.Run(true);
+  }
+
+  // Unknown switches fail closed instead of opening modal deployer dialogs.
+  return 2;
 }

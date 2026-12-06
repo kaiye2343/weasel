@@ -296,6 +296,8 @@ std::string SerializeCandidatePlacement(const CandidatePlacement& placement) {
 }
 void TraceCandidatePresentation(const char* event, bool nativeAllowed,
                                 bool windowCreated, size_t images, HRESULT result) {
+  if (!IsWeaselRenderTraceEnabled())
+    return;
   try {
     auto root = SkinDataRoot() / L"render-logs";
     wchar_t overrideRoot[32768] = {};

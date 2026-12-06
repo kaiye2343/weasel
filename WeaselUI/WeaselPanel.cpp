@@ -1556,6 +1556,8 @@ void WeaselPanel::_TraceSkinState(const char* reason) {
 }
 
 void WeaselPanel::_TraceSkinState(const char* reason, const std::string& detail) {
+  if (!IsWeaselRenderTraceEnabled())
+    return;
   try {
     auto root = SkinDataRoot() / L"render-logs";
     wchar_t overrideRoot[32768] = {};

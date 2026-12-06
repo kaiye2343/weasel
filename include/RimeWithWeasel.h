@@ -67,6 +67,8 @@ class RimeWithWeaselHandler : public weasel::RequestHandler {
   virtual void UpdateColorTheme(BOOL darkMode);
   virtual bool ReloadSkin();
   virtual bool SaveDiagnostics();
+  virtual bool StartPerformanceSample(DWORD durationSeconds = 30);
+  virtual bool FinishPerformanceSample();
 
   void OnUpdateUI(std::function<void()> const& cb);
 

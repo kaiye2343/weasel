@@ -1,4 +1,4 @@
-// WeaselServer.cpp : main source file for WeaselServer.exe
+﻿// WeaselServer.cpp : main source file for WeaselServer.exe
 //
 //	WTL MessageLoop 封装了消息循环. 实现了 getmessage/dispatchmessage....
 
@@ -22,6 +22,8 @@ int WINAPI _tWinMain(HINSTANCE hInstance,
                      HINSTANCE /*hPrevInstance*/,
                      LPTSTR lpstrCmdLine,
                      int nCmdShow) {
+  (void)nCmdShow;
+  LoadWeaselLogLevelFromRegistry();
   LANGID langId = get_language_id();
   SetThreadUILanguage(langId);
   SetThreadLocale(langId);
@@ -62,28 +64,50 @@ int WINAPI _tWinMain(HINSTANCE hInstance,
   hRes = _Module.Init(NULL, hInstance);
   ATLASSERT(SUCCEEDED(hRes));
 
-  if (!wcscmp(L"/userdir", lpstrCmdLine)) {
+  std::wstring cmdLine = lpstrCmdLine ? lpstrCmdLine : L"";
+  while (!cmdLine.empty() && iswspace(cmdLine.front()))
+    cmdLine.erase(cmdLine.begin());
+  while (!cmdLine.empty() && iswspace(cmdLine.back()))
+    cmdLine.pop_back();
+
+  auto finishEarly = [&](int code) {
+    _Module.Term();
+    ::CoUninitialize();
+    return code;
+  };
+
+  if (cmdLine == L"/userdir") {
     CreateDirectory(WeaselUserDataPath().c_str(), NULL);
     WeaselServerApp::explore(WeaselUserDataPath());
-    return 0;
+    return finishEarly(0);
   }
-  if (!wcscmp(L"/skin-reload", lpstrCmdLine)) {
+  if (cmdLine == L"/skin-reload") {
     weasel::Client client;
-    if (!client.Connect()) return 2;
-    return client.ReloadSkin() ? 0 : 3;
+    if (!client.Connect()) return finishEarly(2);
+    return finishEarly(client.ReloadSkin() ? 0 : 3);
   }
-  if (!wcscmp(L"/diagnostics", lpstrCmdLine)) {
+  if (cmdLine == L"/diagnostics") {
     weasel::Client client;
-    if (!client.Connect()) return 2;
-    return client.SaveDiagnostics() ? 0 : 3;
+    if (!client.Connect()) return finishEarly(2);
+    return finishEarly(client.SaveDiagnostics() ? 0 : 3);
   }
-  if (!wcscmp(L"/weaseldir", lpstrCmdLine)) {
+  if (cmdLine == L"/performance-start") {
+    weasel::Client client;
+    if (!client.Connect()) return finishEarly(2);
+    return finishEarly(client.StartPerformanceSample(30) ? 0 : 3);
+  }
+  if (cmdLine == L"/performance-finish") {
+    weasel::Client client;
+    if (!client.Connect()) return finishEarly(2);
+    return finishEarly(client.FinishPerformanceSample() ? 0 : 3);
+  }
+  if (cmdLine == L"/weaseldir") {
     WeaselServerApp::explore(WeaselServerApp::install_dir());
-    return 0;
+    return finishEarly(0);
   }
-  if (!wcscmp(L"/ascii", lpstrCmdLine) || !wcscmp(L"/nascii", lpstrCmdLine)) {
+  if (cmdLine == L"/ascii" || cmdLine == L"/nascii") {
     weasel::Client client;
-    bool ascii = !wcscmp(L"/ascii", lpstrCmdLine);
+    bool ascii = (cmdLine == L"/ascii");
     if (client.Connect())  // try to connect to running server
     {
       if (ascii)
@@ -91,11 +115,16 @@ int WINAPI _tWinMain(HINSTANCE hInstance,
       else
         client.TrayCommand(ID_WEASELTRAY_DISABLE_ASCII);
     }
-    return 0;
+    return finishEarly(0);
   }
 
   // command line option /q stops the running server
-  bool quit = !wcscmp(L"/q", lpstrCmdLine) || !wcscmp(L"/quit", lpstrCmdLine);
+  bool quit = (cmdLine == L"/q" || cmdLine == L"/quit");
+  bool check_updates = (cmdLine == L"/update");
+  if (!cmdLine.empty() && !quit && !check_updates) {
+    // Unknown CLI switches must fail closed instead of restarting a live server.
+    return finishEarly(2);
+  }
   // restart if already running
   {
     weasel::Client client;
@@ -103,7 +132,7 @@ int WINAPI _tWinMain(HINSTANCE hInstance,
     {
       client.ShutdownServer();
       if (quit)
-        return 0;
+        return finishEarly(0);
       int retry = 0;
       while (client.Connect() && retry < 10) {
         client.ShutdownServer();
@@ -111,12 +140,11 @@ int WINAPI _tWinMain(HINSTANCE hInstance,
         Sleep(50);
       }
       if (retry >= 10)
-        return 0;
+        return finishEarly(0);
     } else if (quit)
-      return 0;
+      return finishEarly(0);
   }
 
-  bool check_updates = !wcscmp(L"/update", lpstrCmdLine);
   if (check_updates) {
     WeaselServerApp::check_update();
   }

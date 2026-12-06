@@ -1,4 +1,4 @@
-#include "stdafx.h"
+﻿#include "stdafx.h"
 #include "WeaselClientImpl.h"
 #include <StringAlgorithm.hpp>
 #include <WeaselPerformance.h>
@@ -150,7 +150,19 @@ bool ClientImpl::ReloadSkin() {
 bool ClientImpl::SaveDiagnostics() {
   return _SendMessage(WEASEL_IPC_DIAGNOSTICS, 0, 0) != 0;
 }
+bool ClientImpl::StartPerformanceSample(DWORD durationSeconds) {
+  return _SendMessage(WEASEL_IPC_DIAGNOSTICS, 1, durationSeconds) != 0;
+}
+bool ClientImpl::FinishPerformanceSample() {
+  return _SendMessage(WEASEL_IPC_DIAGNOSTICS, 2, 0) != 0;
+}
 bool Client::SaveDiagnostics() { return m_pImpl->SaveDiagnostics(); }
+bool Client::StartPerformanceSample(DWORD durationSeconds) {
+  return m_pImpl->StartPerformanceSample(durationSeconds);
+}
+bool Client::FinishPerformanceSample() {
+  return m_pImpl->FinishPerformanceSample();
+}
 bool Client::ReloadSkin() {
   return m_pImpl->ReloadSkin();
 }

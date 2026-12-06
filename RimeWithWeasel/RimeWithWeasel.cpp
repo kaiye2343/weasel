@@ -850,6 +850,8 @@ bool RimeWithWeaselHandler::SaveDiagnostics() {
     data["maintenance"] = m_disabled;
     data["skinAssetHashReads"] = m_skin_publisher
         ? static_cast<int64_t>(m_skin_publisher->HashReads()) : 0;
+    data["performanceSampleActive"] =
+        weasel::performance::GetProcessProbe().Enabled();
     boost::json::array sessions;
     for (const auto& entry : m_session_status_map) {
       RIME_STRUCT(RimeStatus, status);
@@ -881,6 +883,60 @@ bool RimeWithWeaselHandler::SaveDiagnostics() {
                        MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0;
   } catch (const std::exception& error) {
     LOG(WARNING) << "diagnostics: " << error.what();
+    return false;
+  }
+}
+
+bool RimeWithWeaselHandler::StartPerformanceSample(DWORD durationSeconds) {
+  try {
+    namespace perf = weasel::performance;
+    if (perf::GetProcessProbe().Enabled()) {
+      perf::Report discarded;
+      std::string ignored;
+      perf::GetProcessProbe().Finish(discarded, ignored);
+    }
+    perf::Options options;
+    options.sourceRevision = "unknown";
+    options.pid = GetCurrentProcessId();
+    options.backend = "gdi";
+    options.dpi = 96;
+    options.scenarioId = "c1c.bounded.server";
+    options.durationSeconds =
+        (std::max)(1u, (std::min)(static_cast<unsigned>(durationSeconds), 120u));
+    options.available[static_cast<size_t>(perf::Stage::CoreProcessKey)] = true;
+    options.available[static_cast<size_t>(perf::Stage::ContextResponse)] = true;
+    options.available[static_cast<size_t>(perf::Stage::Layout)] = true;
+    options.available[static_cast<size_t>(perf::Stage::ResourcePrepare)] = true;
+    options.available[static_cast<size_t>(perf::Stage::PaintSubmit)] = true;
+    std::string error;
+    return perf::GetProcessProbe().Start(options, error);
+  } catch (const std::exception&) {
+    return false;
+  }
+}
+
+bool RimeWithWeaselHandler::FinishPerformanceSample() {
+  try {
+    namespace perf = weasel::performance;
+    perf::Report report;
+    std::string error;
+    if (!perf::GetProcessProbe().Finish(report, error))
+      return false;
+    auto root = SkinDataRoot();
+    std::filesystem::create_directories(root);
+    auto temp = root / L"performance-sample.json.tmp";
+    auto dest = root / L"performance-sample.json";
+    {
+      std::ofstream stream(temp, std::ios::binary);
+      perf::WriteReport(stream, report);
+      stream << '\n';
+      stream.flush();
+      if (!stream)
+        return false;
+    }
+    return MoveFileExW(temp.c_str(), dest.c_str(),
+                       MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0;
+  } catch (const std::exception&) {
     return false;
   }
 }

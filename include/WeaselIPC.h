@@ -1,4 +1,4 @@
-#pragma once
+﻿#pragma once
 #include <WeaselIPCData.h>
 #include <WeaselUtility.h>
 #include <windows.h>
@@ -89,6 +89,11 @@ struct RequestHandler {
   virtual void UpdateColorTheme(BOOL darkMode) {}
   virtual bool ReloadSkin() { return false; }
   virtual bool SaveDiagnostics() { return false; }
+  virtual bool StartPerformanceSample(DWORD durationSeconds = 30) {
+    (void)durationSeconds;
+    return false;
+  }
+  virtual bool FinishPerformanceSample() { return false; }
 };
 
 // 處理server端回應之物件
@@ -150,6 +155,8 @@ class Client {
   void TrayCommand(UINT menuId);
   bool ReloadSkin();
   bool SaveDiagnostics();
+  bool StartPerformanceSample(DWORD durationSeconds = 30);
+  bool FinishPerformanceSample();
   // 读取server返回的数据
   bool GetResponseData(ResponseHandler handler);
 

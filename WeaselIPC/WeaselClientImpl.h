@@ -29,6 +29,8 @@ class ClientImpl {
   void TrayCommand(UINT menuId);
   bool ReloadSkin();
   bool SaveDiagnostics();
+  bool StartPerformanceSample(DWORD durationSeconds = 30);
+  bool FinishPerformanceSample();
   bool GetResponseData(ResponseHandler const& handler);
 
  protected:
