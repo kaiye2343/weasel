@@ -81,7 +81,9 @@ jobs:
           }
       - name: Test repeated settings center launch
         shell: pwsh
-        run: ./tools/test-settings-instance.ps1
+        run: |
+          ./tools/test-settings-instance.ps1
+          powershell -NoProfile -ExecutionPolicy Bypass -File ./tests/TestWeaselLanguageProfile.ps1
       - uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1
       - name: Configure VS 2022
         shell: pwsh

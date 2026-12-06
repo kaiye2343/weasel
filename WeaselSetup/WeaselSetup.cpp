@@ -5,7 +5,12 @@
 
 #include "resource.h"
 #include "WeaselUtility.h"
-#include <thread>
+#include <cwctype>
+#include <exdisp.h>
+#include <shldisp.h>
+#include <shlobj.h>
+#include <shlwapi.h>
+#include <tlhelp32.h>
 
 #include "InstallOptionsDlg.h"
 
@@ -47,11 +52,266 @@ bool has_installed();
 
 static std::wstring install_dir() {
   WCHAR exe_path[MAX_PATH] = {0};
-  GetModuleFileNameW(GetModuleHandle(NULL), exe_path, _countof(exe_path));
-  std::wstring dir(exe_path);
-  size_t pos = dir.find_last_of(L"\\");
-  dir.resize(pos);
+  DWORD len = GetModuleFileNameW(GetModuleHandle(NULL), exe_path, _countof(exe_path));
+  if (len == 0 || len >= _countof(exe_path))
+    return L"";
+  std::wstring dir(exe_path, len);
+  size_t pos = dir.find_last_of(L"\\/");
+  if (pos != std::wstring::npos)
+    dir.resize(pos);
   return dir;
+}
+
+static bool WaitForWeaselServerExit(DWORD timeout_ms) {
+  DWORD current_session = 0;
+  const bool has_session =
+      ProcessIdToSessionId(GetCurrentProcessId(), &current_session) != FALSE;
+  const ULONGLONG start = GetTickCount64();
+
+  while (true) {
+    bool found = false;
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snap != INVALID_HANDLE_VALUE) {
+      PROCESSENTRY32W pe = {sizeof(pe)};
+      if (Process32FirstW(snap, &pe)) {
+        do {
+          if (pe.th32ProcessID != GetCurrentProcessId() &&
+              _wcsicmp(pe.szExeFile, L"WeaselServer.exe") == 0) {
+            DWORD pid_session = 0;
+            if (!has_session ||
+                (ProcessIdToSessionId(pe.th32ProcessID, &pid_session) &&
+                 pid_session == current_session)) {
+              found = true;
+              HANDLE proc = OpenProcess(SYNCHRONIZE, FALSE, pe.th32ProcessID);
+              if (proc) {
+                const ULONGLONG elapsed = GetTickCount64() - start;
+                const DWORD wait_slice =
+                    elapsed < timeout_ms
+                        ? static_cast<DWORD>(
+                              (timeout_ms - elapsed) < 100
+                                  ? (timeout_ms - elapsed)
+                                  : 100)
+                        : 0;
+                WaitForSingleObject(proc, wait_slice);
+                CloseHandle(proc);
+              }
+            }
+          }
+        } while (Process32NextW(snap, &pe));
+      }
+      CloseHandle(snap);
+    }
+
+    if (!found)
+      return true;
+    if (GetTickCount64() - start >= timeout_ms)
+      return false;
+    Sleep(50);
+  }
+}
+
+static void EnableProcessPrivilege(LPCWSTR privilege_name) {
+  HANDLE token = NULL;
+  if (!OpenProcessToken(GetCurrentProcess(),
+                        TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY, &token))
+    return;
+  TOKEN_PRIVILEGES tp = {};
+  if (LookupPrivilegeValueW(NULL, privilege_name, &tp.Privileges[0].Luid)) {
+    tp.PrivilegeCount = 1;
+    tp.Privileges[0].Attributes = SE_PRIVILEGE_ENABLED;
+    AdjustTokenPrivileges(token, FALSE, &tp, sizeof(tp), NULL, NULL);
+  }
+  CloseHandle(token);
+}
+
+static bool LaunchViaCreateProcess(const std::wstring& exe_path,
+                                   const std::wstring& params,
+                                   const std::wstring& work_dir,
+                                   WORD show_cmd,
+                                   bool wait_for_exit) {
+  std::wstring cmd = L"\"" + exe_path + L"\"";
+  if (!params.empty()) {
+    cmd += L" ";
+    cmd += params;
+  }
+  STARTUPINFOW si = {sizeof(si)};
+  si.dwFlags = STARTF_USESHOWWINDOW;
+  si.wShowWindow = show_cmd;
+  PROCESS_INFORMATION pi = {};
+  if (!CreateProcessW(exe_path.c_str(), &cmd[0], NULL, NULL, FALSE, 0, NULL,
+                      work_dir.empty() ? NULL : work_dir.c_str(), &si, &pi)) {
+    return false;
+  }
+  if (wait_for_exit) {
+    WaitForSingleObject(pi.hProcess, 15000);
+  }
+  CloseHandle(pi.hThread);
+  CloseHandle(pi.hProcess);
+  return true;
+}
+
+static bool LaunchViaExplorerAutomation(const std::wstring& exe_path,
+                                        const std::wstring& params,
+                                        const std::wstring& work_dir,
+                                        WORD show_cmd) {
+  CComPtr<IShellWindows> shell_windows;
+  if (FAILED(shell_windows.CoCreateInstance(CLSID_ShellWindows, NULL,
+                                            CLSCTX_LOCAL_SERVER)))
+    return false;
+
+  CComVariant empty;
+  long desktop_hwnd = 0;
+  CComPtr<IDispatch> desktop_disp;
+  if (FAILED(shell_windows->FindWindowSW(&empty, &empty, SWC_DESKTOP,
+                                         &desktop_hwnd, SWFO_NEEDDISPATCH,
+                                         &desktop_disp)) ||
+      !desktop_disp)
+    return false;
+
+  CComPtr<IServiceProvider> service_provider;
+  if (FAILED(desktop_disp.QueryInterface(&service_provider)) ||
+      !service_provider)
+    return false;
+
+  static const GUID kSidTopLevelBrowser = {
+      0x4C96BE40,
+      0x915C,
+      0x11CF,
+      {0x99, 0xD3, 0x00, 0xAA, 0x00, 0x4A, 0xE8, 0x37}};
+  CComPtr<IShellBrowser> shell_browser;
+  if (FAILED(service_provider->QueryService(kSidTopLevelBrowser,
+                                            IID_PPV_ARGS(&shell_browser))) ||
+      !shell_browser)
+    return false;
+
+  CComPtr<IShellView> shell_view;
+  if (FAILED(shell_browser->QueryActiveShellView(&shell_view)) || !shell_view)
+    return false;
+
+  CComPtr<IDispatch> folder_disp;
+  if (FAILED(shell_view->GetItemObject(SVGIO_BACKGROUND,
+                                       IID_PPV_ARGS(&folder_disp))) ||
+      !folder_disp)
+    return false;
+
+  CComPtr<IShellFolderViewDual> folder_view;
+  if (FAILED(folder_disp.QueryInterface(&folder_view)) || !folder_view)
+    return false;
+
+  CComPtr<IDispatch> app_disp;
+  if (FAILED(folder_view->get_Application(&app_disp)) || !app_disp)
+    return false;
+
+  CComPtr<IShellDispatch2> shell_dispatch;
+  if (FAILED(app_disp.QueryInterface(&shell_dispatch)) || !shell_dispatch)
+    return false;
+
+  CComBSTR file_bstr(exe_path.c_str());
+  CComVariant args_var(params.c_str());
+  CComVariant dir_var(work_dir.c_str());
+  CComVariant op_var(L"open");
+  CComVariant show_var(static_cast<int>(show_cmd));
+  return SUCCEEDED(shell_dispatch->ShellExecute(file_bstr, args_var, dir_var,
+                                                op_var, show_var));
+}
+
+static bool LaunchAsDesktopUser(const std::wstring& exe_path,
+                                const std::wstring& params,
+                                WORD show_cmd) {
+  std::wstring work_dir = exe_path;
+  const size_t sep = work_dir.find_last_of(L"\\/");
+  if (sep != std::wstring::npos)
+    work_dir.resize(sep);
+  else
+    work_dir.clear();
+
+  if (IsProcAdmin()) {
+    HWND shell_wnd = GetShellWindow();
+    DWORD shell_pid = 0;
+    if (shell_wnd && GetWindowThreadProcessId(shell_wnd, &shell_pid) &&
+        shell_pid != 0) {
+      HANDLE shell_proc =
+          OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, shell_pid);
+      if (shell_proc) {
+        HANDLE shell_token = NULL;
+        bool shell_unelevated = false;
+        if (OpenProcessToken(shell_proc, TOKEN_DUPLICATE | TOKEN_QUERY,
+                             &shell_token)) {
+          TOKEN_ELEVATION elevation = {};
+          DWORD ret_len = 0;
+          if (GetTokenInformation(shell_token, TokenElevation, &elevation,
+                                  sizeof(elevation), &ret_len) &&
+              !elevation.TokenIsElevated) {
+            shell_unelevated = true;
+            EnableProcessPrivilege(SE_INCREASE_QUOTA_NAME);
+            EnableProcessPrivilege(SE_IMPERSONATE_NAME);
+            HANDLE primary_token = NULL;
+            if (DuplicateTokenEx(
+                    shell_token,
+                    TOKEN_QUERY | TOKEN_DUPLICATE | TOKEN_ASSIGN_PRIMARY |
+                        TOKEN_ADJUST_DEFAULT | TOKEN_ADJUST_SESSIONID,
+                    NULL, SecurityImpersonation, TokenPrimary,
+                    &primary_token)) {
+              std::wstring cmd = L"\"" + exe_path + L"\"";
+              if (!params.empty()) {
+                cmd += L" ";
+                cmd += params;
+              }
+              STARTUPINFOW si = {sizeof(si)};
+              si.dwFlags = STARTF_USESHOWWINDOW;
+              si.wShowWindow = show_cmd;
+              PROCESS_INFORMATION pi = {};
+              const BOOL created = CreateProcessWithTokenW(
+                  primary_token, 0, exe_path.c_str(), &cmd[0], 0, NULL,
+                  work_dir.empty() ? NULL : work_dir.c_str(), &si, &pi);
+              if (created) {
+                CloseHandle(pi.hThread);
+                CloseHandle(pi.hProcess);
+                CloseHandle(primary_token);
+                CloseHandle(shell_token);
+                CloseHandle(shell_proc);
+                return true;
+              }
+              CloseHandle(primary_token);
+            }
+          }
+          CloseHandle(shell_token);
+        }
+        CloseHandle(shell_proc);
+
+        if (shell_unelevated) {
+          // Never fall back to launching WeaselServer under an elevated token
+          // when an interactive non-elevated desktop shell is active.
+          return LaunchViaExplorerAutomation(exe_path, params, work_dir,
+                                             show_cmd);
+        }
+      }
+    }
+  }
+
+  return LaunchViaCreateProcess(exe_path, params, work_dir, show_cmd, false);
+}
+
+static int StopRunningServer() {
+  const std::wstring dir = install_dir();
+  if (!dir.empty()) {
+    const std::wstring server_exe = dir + L"\\WeaselServer.exe";
+    if (GetFileAttributesW(server_exe.c_str()) != INVALID_FILE_ATTRIBUTES) {
+      LaunchViaCreateProcess(server_exe, L"/quit", dir, SW_HIDE, true);
+    }
+  }
+  WaitForWeaselServerExit(8000);
+  return 0;
+}
+
+static int StartUserServer() {
+  const std::wstring dir = install_dir();
+  if (dir.empty())
+    return 1;
+  const std::wstring server_exe = dir + L"\\WeaselServer.exe";
+  if (GetFileAttributesW(server_exe.c_str()) == INVALID_FILE_ATTRIBUTES)
+    return 1;
+  return LaunchAsDesktopUser(server_exe, L"", SW_SHOWNORMAL) ? 0 : 1;
 }
 
 static int CustomInstall(bool installing) {
@@ -64,7 +324,7 @@ static int CustomInstall(bool installing) {
   HKEY hKey;
   LSTATUS ret = RegOpenKey(HKEY_CURRENT_USER, KEY, &hKey);
   if (ret == ERROR_SUCCESS) {
-    WCHAR value[MAX_PATH];
+    WCHAR value[MAX_PATH] = {0};
     DWORD len = sizeof(value);
     DWORD type = 0;
     DWORD data = 0;
@@ -82,7 +342,7 @@ static int CustomInstall(bool installing) {
     }
     RegCloseKey(hKey);
   }
-  bool _has_installed = has_installed();
+  bool _has_installed = !installing && has_installed();
   if (!silent) {
     InstallOptionsDialog dlg;
     dlg.installed = _has_installed;
@@ -123,18 +383,19 @@ static int CustomInstall(bool installing) {
     return 1;
   }
   if (_has_installed) {
-    std::wstring dir(install_dir());
-    std::thread th([dir]() {
-      ShellExecuteW(NULL, NULL, (dir + L"\\WeaselServer.exe").c_str(), L"/q",
-                    NULL, SW_SHOWNORMAL);
-      Sleep(500);
-      ShellExecuteW(NULL, NULL, (dir + L"\\WeaselServer.exe").c_str(), L"",
-                    NULL, SW_SHOWNORMAL);
-      Sleep(500);
-      ShellExecuteW(NULL, NULL, (dir + L"\\WeaselDeployer.exe").c_str(),
-                    L"/deploy", NULL, SW_HIDE);
-    });
-    th.detach();
+    const std::wstring dir = install_dir();
+    if (!dir.empty()) {
+      const std::wstring server_exe = dir + L"\\WeaselServer.exe";
+      const std::wstring deployer_exe = dir + L"\\WeaselDeployer.exe";
+      if (GetFileAttributesW(server_exe.c_str()) != INVALID_FILE_ATTRIBUTES) {
+        LaunchViaCreateProcess(server_exe, L"/q", dir, SW_HIDE, true);
+        WaitForWeaselServerExit(5000);
+        LaunchAsDesktopUser(server_exe, L"", SW_SHOWNORMAL);
+      }
+      if (GetFileAttributesW(deployer_exe.c_str()) != INVALID_FILE_ATTRIBUTES) {
+        LaunchAsDesktopUser(deployer_exe, L"/deploy", SW_HIDE);
+      }
+    }
     MSG_BY_IDS(IDS_STR_MODIFY_SUCCESS_INFO, IDS_STR_MODIFY_SUCCESS_CAP,
                MB_ICONINFORMATION | MB_OK);
   }
@@ -151,6 +412,9 @@ LPCTSTR GetParamByPrefix(LPCTSTR lpCmdLine, LPCTSTR prefix) {
 static int Run(LPTSTR lpCmdLine) {
   constexpr bool silent = true;
   constexpr bool old_ime_support = false;
+  while (*lpCmdLine && iswspace(*lpCmdLine)) {
+    ++lpCmdLine;
+  }
   // parameter /? or /help to show commandline args
   if (!wcscmp(L"/?", lpCmdLine) || !wcscmp(L"/help", lpCmdLine)) {
     WCHAR msg[1024] = {0};
@@ -166,6 +430,8 @@ static int Run(LPTSTR lpCmdLine) {
           L"/i             - Install Weasel\n"
           L"/s             - Install Weasel (Simplified Chinese)\n"
           L"/t             - Install Weasel (Traditional Chinese)\n"
+          L"/stop-server   - Stop running WeaselServer and wait for exit\n"
+          L"/start-server  - Start WeaselServer as desktop user\n"
           L"/ls            - Set Weasel language to Simplified Chinese\n"
           L"/lt            - Set Weasel language to Traditional Chinese\n"
           L"/le            - Set Weasel language to English\n"
@@ -180,6 +446,13 @@ static int Run(LPTSTR lpCmdLine) {
     }
     return 0;
   }
+  if (!wcscmp(L"/stop-server", lpCmdLine)) {
+    return StopRunningServer();
+  }
+  if (!wcscmp(L"/start-server", lpCmdLine)) {
+    return StartUserServer();
+  }
+
   bool uninstalling = !wcscmp(L"/u", lpCmdLine);
   if (uninstalling) {
     if (IsProcAdmin())
@@ -230,17 +503,22 @@ static int Run(LPTSTR lpCmdLine) {
                           L"UpdateChannel", L"release", REG_SZ);
   }
 
+  const bool hans = !wcscmp(L"/s", lpCmdLine);
+  const bool hant = !wcscmp(L"/t", lpCmdLine);
+  const bool installing = !wcscmp(L"/i", lpCmdLine);
+  const bool gui_default = (lpCmdLine[0] == L'\0');
+  if (!hans && !hant && !installing && !gui_default) {
+    return 2;
+  }
+
   if (!IsProcAdmin()) {
     return RestartAsAdmin(lpCmdLine);
   }
 
-  bool hans = !wcscmp(L"/s", lpCmdLine);
   if (hans)
     return install(false, silent, old_ime_support);
-  bool hant = !wcscmp(L"/t", lpCmdLine);
   if (hant)
     return install(true, silent, old_ime_support);
-  bool installing = !wcscmp(L"/i", lpCmdLine);
   return CustomInstall(installing);
 }
 

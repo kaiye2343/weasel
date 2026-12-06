@@ -36,7 +36,7 @@ static std::wstring get_weasel_ime_name() {
   return g_description;
 }
 
-static HKL FindIME(LANGID) {
+[[maybe_unused]] static HKL FindIME(LANGID) {
   return nullptr;
 }
 

@@ -130,6 +130,7 @@ $requiredComponents = @(
   'output/WeaselServer.exe',
   'output/WeaselDeployer.exe',
   'output/WeaselSetup.exe',
+  'output/WeaselLanguageProfile.ps1',
   'output/weasel.dll',
   'output/weaselx64.dll',
   'output/weasel.ime',

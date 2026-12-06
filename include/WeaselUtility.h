@@ -205,11 +205,11 @@ inline LONG RegGetStringValue(HKEY key,
                               LPCWSTR lpSubKey,
                               LPCWSTR lpValue,
                               std::wstring& value) {
-  TCHAR szValue[MAX_PATH];
-  DWORD dwBufLen = MAX_PATH;
+  WCHAR szValue[MAX_PATH] = {0};
+  DWORD dwBufLen = sizeof(szValue);
 
-  LONG lRes = RegGetValue(key, lpSubKey, lpValue, RRF_RT_REG_SZ, NULL, szValue,
-                          &dwBufLen);
+  LONG lRes = RegGetValueW(key, lpSubKey, lpValue, RRF_RT_REG_SZ, NULL, szValue,
+                           &dwBufLen);
   if (lRes == ERROR_SUCCESS) {
     value = std::wstring(szValue);
   }

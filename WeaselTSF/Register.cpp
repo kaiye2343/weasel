@@ -7,7 +7,7 @@
 #define CLSID_STRLEN 38  // strlen("{xxxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxx}")
 
 static const char c_szInfoKeyPrefix[] = "CLSID\\";
-static const char c_szTipKeyPrefix[] = "Software\\Microsft\\CTF\\TIP\\";
+static const char c_szTipKeyPrefix[] = "Software\\Microsoft\\CTF\\TIP\\";
 static const char c_szInProcSvr32[] = "InprocServer32";
 static const char c_szModelName[] = "ThreadingModel";
 
@@ -62,8 +62,12 @@ BOOL RegisterProfiles() {
   }
   BOOL hansEnable = (profile == L"hans");
   BOOL hantEnable = (profile == L"hant");
+  BOOL hkEnable = (profile == L"hongkong");
+  BOOL macauEnable = (profile == L"macau");
+  BOOL sgEnable = (profile == L"singapore");
   // fallback hans enable
-  hansEnable = hansEnable || (!hantEnable && !hansEnable);
+  hansEnable = hansEnable || (!hantEnable && !hansEnable && !hkEnable &&
+                              !macauEnable && !sgEnable);
 
   const auto text_service_desc = get_weasel_ime_name();
   if (text_service_desc.size() > (std::numeric_limits<ULONG>::max)())
@@ -76,21 +80,18 @@ BOOL RegisterProfiles() {
   ULONG cchIconFile =
       GetModuleFileNameW(g_hInst, achIconFile, ARRAYSIZE(achIconFile));
 
-  const auto register_profile = [&](LANGID langId, HKL hkl, BOOL enable) {
+  const auto register_profile = [&](LANGID langId, BOOL enable) {
     return pInputProcessorProfileMgr->RegisterProfile(
         c_clsidTextService, langId, c_guidProfile, text_service_desc_str,
         text_service_desc_len, achIconFile, cchIconFile, TEXTSERVICE_ICON_INDEX,
-        hkl, 0, enable, 0);
+        NULL, 0, enable, 0);
   };
 
-  const auto hkl_hans = FindIME(TEXTSERVICE_LANGID_HANS);
-  const auto hkl_hant = FindIME(TEXTSERVICE_LANGID_HANT);
-  CHECK_HR(register_profile(TEXTSERVICE_LANGID_HANS, hkl_hans, hansEnable));
-  CHECK_HR(register_profile(TEXTSERVICE_LANGID_HANT, hkl_hant, hantEnable));
-  // WeaselIME not support these languages, so HKL is NULL
-  CHECK_HR(register_profile(TEXTSERVICE_LANGID_HONGKONG, NULL, false));
-  CHECK_HR(register_profile(TEXTSERVICE_LANGID_MACAU, NULL, false));
-  CHECK_HR(register_profile(TEXTSERVICE_LANGID_SINGAPORE, NULL, false));
+  CHECK_HR(register_profile(TEXTSERVICE_LANGID_HANS, hansEnable));
+  CHECK_HR(register_profile(TEXTSERVICE_LANGID_HANT, hantEnable));
+  CHECK_HR(register_profile(TEXTSERVICE_LANGID_HONGKONG, hkEnable));
+  CHECK_HR(register_profile(TEXTSERVICE_LANGID_MACAU, macauEnable));
+  CHECK_HR(register_profile(TEXTSERVICE_LANGID_SINGAPORE, sgEnable));
 #undef CHECK_HR
 
   return TRUE;

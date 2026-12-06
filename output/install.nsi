@@ -153,16 +153,40 @@ skip:
   Abort
 
 uninst:
-  ; Backup data directory from previous installation, user files may exist
+  ; Keep TSF profiles during upgrades so Windows does not add a default IME.
   ReadRegStr $R1 HKLM SOFTWARE\Rime\Weasel "WeaselRoot"
-  StrCmp $R1 "" call_uninstaller
-  IfFileExists $R1\data\*.* 0 call_uninstaller
-  CreateDirectory $TEMP\weasel-backup
-  CopyFiles $R1\data\*.* $TEMP\weasel-backup
+  StrLen $R2 $R1
+  ${If} $R2 >= 4
+  ${AndIf} ${FileExists} "$R1\WeaselServer.exe"
+    ${If} ${FileExists} "$R1\data\*.*"
+      CreateDirectory "$TEMP\weasel-backup"
+      CopyFiles "$R1\data\*.*" "$TEMP\weasel-backup"
+    ${EndIf}
+    ExecWait '"$R1\WeaselServer.exe" /quit'
+    StrCpy $R2 0
+    ${DoWhile} $R2 < 50
+      ClearErrors
+      FileOpen $R3 "$R1\WeaselServer.exe" a
+      ${IfNot} ${Errors}
+        FileClose $R3
+        ${ExitDo}
+      ${EndIf}
+      IntOp $R2 $R2 + 1
+      Sleep 100
+    ${Loop}
+    ; SettingsCenter stores personal settings under LOCALAPPDATA, not here.
+    RMDir /r "$R1\SettingsCenter"
+    ; Remove files and uninstaller
+    Delete  "$R1\data\opencc\*.*"
+    Delete  "$R1\data\preview\*.*"
+    Delete  "$R1\data\*.*"
+    Delete  "$R1\*.*"
+    RMDir   "$R1\data\opencc"
+    RMDir   "$R1\data\preview"
+    RMDir   "$R1\data"
+    RMDir   "$R1"
+  ${EndIf}
 
-call_uninstaller:
-  ExecWait '"$R1\WeaselServer.exe" /quit'
-  ExecWait '"$R1\WeaselSetup.exe" /u'
   ; Remove registry keys
   DeleteRegKey HKLM SOFTWARE\Rime
   DeleteRegKey HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\Weasel"
@@ -175,18 +199,6 @@ call_uninstaller:
   DeleteRegValue HKLM "Software\Microsoft\Windows\CurrentVersion\Run" "WeaselServer"
   ; recover back to 32bit view
   SetRegView 32
-  ; SettingsCenter stores personal settings under LOCALAPPDATA, not here.
-  StrCmp $R1 "" +2
-  RMDir /r "$R1\SettingsCenter"
-  ; Remove files and uninstaller
-  Delete  "$R1\data\opencc\*.*"
-  Delete  "$R1\data\preview\*.*"
-  Delete  "$R1\data\*.*"
-  Delete  "$R1\*.*"
-  RMDir   "$R1\data\opencc"
-  RMDir   "$R1\data\preview"
-  RMDir   "$R1\data"
-  RMDir   "$R1"
   SetShellVarContext all
   Delete  "$SMPROGRAMS\$(DISPLAYNAME)\*.*"
   RMDir  "$SMPROGRAMS\$(DISPLAYNAME)"
@@ -214,8 +226,22 @@ Section "Weasel"
   ; Reset INSTDIR for the new version
   StrCpy $INSTDIR "${WEASEL_ROOT}"
 
-  IfFileExists "$INSTDIR\WeaselServer.exe" 0 +2
-  ExecWait '"$INSTDIR\WeaselServer.exe" /quit'
+  ; Do not launch the old server again after removing its dependencies.
+  ${If} $0 != "Upgrade"
+  ${AndIf} ${FileExists} "$INSTDIR\WeaselServer.exe"
+    ExecWait '"$INSTDIR\WeaselServer.exe" /quit'
+    StrCpy $R2 0
+    ${DoWhile} $R2 < 50
+      ClearErrors
+      FileOpen $R3 "$INSTDIR\WeaselServer.exe" a
+      ${IfNot} ${Errors}
+        FileClose $R3
+        ${ExitDo}
+      ${EndIf}
+      IntOp $R2 $R2 + 1
+      Sleep 100
+    ${Loop}
+  ${EndIf}
 
   SetOverwrite try
   ; Set output path to the installation directory.
@@ -291,6 +317,7 @@ program_files:
   ${Endif}
 
   File "WeaselSetup.exe"
+  File "WeaselLanguageProfile.ps1"
   ; shared data files
   SetOutPath $INSTDIR\data
   File "data\*.yaml"
@@ -339,11 +366,11 @@ program_files:
 
   ; run as user...
   IfSilent deploy_silently
-  ExecWait "$INSTDIR\WeaselDeployer.exe /install"
+  ExecWait '"$INSTDIR\WeaselDeployer.exe" /install'
   GoTo deploy_done
 
   deploy_silently:
-  ExecWait "$INSTDIR\WeaselDeployer.exe /deploy"
+  ExecWait '"$INSTDIR\WeaselDeployer.exe" /deploy'
   deploy_done:
 
   ; don't redirect on 64 bit system for auto run setting
@@ -353,9 +380,9 @@ program_files:
     SetRegView 64
   ${Endif}
   ; Write autorun key
-  WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Run" "WeaselServer" "$INSTDIR\WeaselServer.exe"
-  ; Start WeaselServer
-  Exec "$INSTDIR\WeaselServer.exe"
+  WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Run" "WeaselServer" '"$INSTDIR\WeaselServer.exe"'
+  ; Start WeaselServer under the interactive desktop user token when available
+  ExecWait '"$INSTDIR\WeaselSetup.exe" /start-server'
 
   ; option CheckForUpdates
   IfSilent DisableAutoCheckUpdate
@@ -409,6 +436,7 @@ SectionEnd
 Section "Uninstall"
 
   ExecWait '"$INSTDIR\WeaselServer.exe" /quit'
+  ExecWait '"$INSTDIR\WeaselSetup.exe" /stop-server'
 
   ExecWait '"$INSTDIR\WeaselSetup.exe" /u'
 

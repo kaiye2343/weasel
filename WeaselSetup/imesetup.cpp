@@ -30,12 +30,41 @@ static const GUID c_guidProfile = {
 #define PSZTITLE_HANT                                                     \
   L"0404:{A3F4CDED-B1E9-41EE-9CA6-7B4D0DE6CB0A}{3D02CAB6-2B8E-4781-BA20-" \
   L"1C9267529467}"
-#define ILOT_UNINSTALL 0x00000001
-typedef HRESULT(WINAPI* PTF_INSTALLLAYOUTORTIP)(LPCWSTR psz, DWORD dwFlags);
 
 #define WEASEL_WER_KEY                            \
   L"SOFTWARE\\Microsoft\\Windows\\Windows Error " \
   L"Reporting\\LocalDumps\\WeaselServer.exe"
+
+// WOW64 文件系统重定向保护：任何提前 return 都会在析构时自动恢复
+struct Wow64FsRedirectionGuard {
+  PVOID old_value = nullptr;
+  bool active = false;
+
+  bool disable() {
+    if (!is_wow64())
+      return true;
+    if (Wow64DisableWow64FsRedirection(&old_value) == FALSE)
+      return false;
+    active = true;
+    return true;
+  }
+
+  bool revert() {
+    if (!active)
+      return true;
+    active = false;
+    return Wow64RevertWow64FsRedirection(old_value) != FALSE;
+  }
+
+  ~Wow64FsRedirectionGuard() { revert(); }
+};
+
+// 更新用户语言列表脚本的返回结果
+enum language_profile_result {
+  updated = 0,             // 更新成功
+  language_not_found = 2,  // 卸载以外的情形下语言未找到
+  failed = 1,              // 脚本执行失败
+};
 
 BOOL copy_file(const std::wstring& src, const std::wstring& dest) {
   BOOL ret = CopyFile(src.c_str(), dest.c_str(), FALSE);
@@ -147,14 +176,8 @@ int install_ime_file(std::wstring& srcPath,
   }
   retval += func(destPath, true, false, false, hant, silent);
   if (is_wow64()) {
-    PVOID OldValue = NULL;
-    // PW64DW64FR fnWow64DisableWow64FsRedirection =
-    // (PW64DW64FR)GetProcAddress(GetModuleHandle(_T("kernel32.dll")),
-    // "Wow64DisableWow64FsRedirection"); PW64RW64FR
-    // fnWow64RevertWow64FsRedirection =
-    // (PW64RW64FR)GetProcAddress(GetModuleHandle(_T("kernel32.dll")),
-    // "Wow64RevertWow64FsRedirection");
-    if (Wow64DisableWow64FsRedirection(&OldValue) == FALSE) {
+    Wow64FsRedirectionGuard fs_redirect_guard;
+    if (!fs_redirect_guard.disable()) {
       MSG_NOT_SILENT_BY_IDS(silent, IDS_STR_ERRCANCELFSREDIRECT,
                             IDS_STR_INSTALL_FAILED, MB_ICONERROR | MB_OK);
       return 1;
@@ -216,7 +239,7 @@ int install_ime_file(std::wstring& srcPath,
       return 1;
     }
     retval += func(destPath, true, true, false, hant, silent);
-    if (Wow64RevertWow64FsRedirection(OldValue) == FALSE) {
+    if (!fs_redirect_guard.revert()) {
       MSG_NOT_SILENT_BY_IDS(silent, IDS_STR_ERRRECOVERFSREDIRECT,
                             IDS_STR_INSTALL_FAILED, MB_ICONERROR | MB_OK);
       return 1;
@@ -237,8 +260,8 @@ int uninstall_ime_file(const std::wstring& ext,
   delete_file(imePath);
   if (is_wow64()) {
     retval += func(imePath, false, true, false, false, silent);
-    PVOID OldValue = NULL;
-    if (Wow64DisableWow64FsRedirection(&OldValue) == FALSE) {
+    Wow64FsRedirectionGuard fs_redirect_guard;
+    if (!fs_redirect_guard.disable()) {
       MSG_NOT_SILENT_BY_IDS(silent, IDS_STR_ERRCANCELFSREDIRECT,
                             IDS_STR_UNINSTALL_FAILED, MB_ICONERROR | MB_OK);
       return 1;
@@ -262,7 +285,7 @@ int uninstall_ime_file(const std::wstring& ext,
     }
 
     delete_file(imePath);
-    if (Wow64RevertWow64FsRedirection(OldValue) == FALSE) {
+    if (!fs_redirect_guard.revert()) {
       MSG_NOT_SILENT_BY_IDS(silent, IDS_STR_ERRRECOVERFSREDIRECT,
                             IDS_STR_UNINSTALL_FAILED, MB_ICONERROR | MB_OK);
       return 1;
@@ -305,9 +328,9 @@ int register_ime(const std::wstring& ime_path,
             DWORD type = 0;
             ret = RegQueryValueEx(hSubKey, L"Ime File", NULL, &type,
                                   (LPBYTE)imeFile, &len);
-            if (ret = ERROR_SUCCESS) {
+            if (ret == ERROR_SUCCESS) {
               if (_wcsicmp(imeFile, L"weasel.ime") == 0) {
-                hKL = (HKL)k;  // already there
+                hKL = reinterpret_cast<HKL>(static_cast<ULONG_PTR>(k));
               }
             }
             RegCloseKey(hSubKey);
@@ -324,9 +347,10 @@ int register_ime(const std::wstring& ime_path,
               const std::wstring layout_text = get_weasel_ime_name();
               RegSetValueEx(hSubKey, L"Layout Text", 0, REG_SZ,
                             (LPBYTE)layout_text.c_str(),
-                            layout_text.size() * sizeof(wchar_t));
+                            static_cast<DWORD>((layout_text.size() + 1) *
+                                               sizeof(wchar_t)));
               RegCloseKey(hSubKey);
-              hKL = (HKL)k;
+              hKL = reinterpret_cast<HKL>(static_cast<ULONG_PTR>(k));
             }
             break;
           }
@@ -378,72 +402,81 @@ int register_ime(const std::wstring& ime_path,
     return 1;
   }
 
+  // 先收集匹配的键盘布局，枚举结束后再删除，避免边枚举边修改注册表
+  std::vector<std::wstring> keys_to_remove;
   for (int i = 0; true; ++i) {
-    WCHAR subKey[16];
-    ret = RegEnumKey(hKey, i, subKey, _countof(subKey));
+    WCHAR subKey[16] = {0};
+    ret = RegEnumKeyW(hKey, i, subKey, _countof(subKey));
     if (ret != ERROR_SUCCESS)
       break;
 
     // 中文键盘布局?
-    if (wcscmp(subKey + 4, L"0804") == 0 || wcscmp(subKey + 4, L"0404") == 0) {
+    if (wcslen(subKey) == 8 &&
+        (_wcsicmp(subKey + 4, L"0804") == 0 ||
+         _wcsicmp(subKey + 4, L"0404") == 0)) {
       HKEY hSubKey;
-      ret = RegOpenKey(hKey, subKey, &hSubKey);
+      ret = RegOpenKeyW(hKey, subKey, &hSubKey);
       if (ret != ERROR_SUCCESS)
         continue;
 
-      WCHAR imeFile[32];
+      WCHAR imeFile[32] = {0};
       DWORD len = sizeof(imeFile);
       DWORD type = 0;
-      ret = RegQueryValueEx(hSubKey, L"Ime File", NULL, &type, (LPBYTE)imeFile,
-                            &len);
+      ret = RegQueryValueExW(hSubKey, L"Ime File", NULL, &type,
+                             (LPBYTE)imeFile, &len);
       RegCloseKey(hSubKey);
       if (ret != ERROR_SUCCESS)
         continue;
 
       // 小狼毫?
       if (_wcsicmp(imeFile, L"weasel.ime") == 0) {
-        DWORD value;
-        swscanf_s(subKey, L"%x", &value);
-        UnloadKeyboardLayout((HKL)value);
-
-        RegDeleteKey(hKey, subKey);
-
-        // 移除preload
-        HKEY hPreloadKey;
-        ret = RegOpenKey(HKEY_CURRENT_USER, PRELOAD_KEY, &hPreloadKey);
-        if (ret != ERROR_SUCCESS)
-          continue;
-        std::vector<std::wstring> preloads;
-        std::wstring number;
-        for (size_t i = 1; true; ++i) {
-          number = std::to_wstring(i);
-          DWORD type = 0;
-          WCHAR value[32];
-          DWORD len = sizeof(value);
-          ret = RegQueryValueEx(hPreloadKey, number.c_str(), 0, &type,
-                                (LPBYTE)value, &len);
-          if (ret != ERROR_SUCCESS) {
-            if (i > preloads.size()) {
-              // 删除最大一号注册表值
-              number = std::to_wstring(i - 1);
-              RegDeleteValue(hPreloadKey, number.c_str());
-            }
-            break;
-          }
-          if (_wcsicmp(subKey, value) != 0) {
-            preloads.push_back(value);
-          }
-        }
-        // 重写preloads
-        for (size_t i = 0; i < preloads.size(); ++i) {
-          number = std::to_wstring(i + 1);
-          RegSetValueEx(hPreloadKey, number.c_str(), 0, REG_SZ,
-                        (const BYTE*)preloads[i].c_str(),
-                        (preloads[i].length() + 1) * sizeof(WCHAR));
-        }
-        RegCloseKey(hPreloadKey);
+        keys_to_remove.push_back(subKey);
       }
     }
+  }
+
+  for (const std::wstring& subKey : keys_to_remove) {
+    DWORD hkl_value = 0;
+    swscanf_s(subKey.c_str(), L"%x", &hkl_value);
+    UnloadKeyboardLayout(
+        reinterpret_cast<HKL>(static_cast<ULONG_PTR>(hkl_value)));
+
+    RegDeleteKeyW(hKey, subKey.c_str());
+
+    // 移除preload
+    HKEY hPreloadKey;
+    ret = RegOpenKeyW(HKEY_CURRENT_USER, PRELOAD_KEY, &hPreloadKey);
+    if (ret != ERROR_SUCCESS)
+      continue;
+    std::vector<std::wstring> preloads;
+    std::wstring number;
+    for (size_t i = 1; true; ++i) {
+      number = std::to_wstring(i);
+      DWORD type = 0;
+      WCHAR value[32];
+      DWORD len = sizeof(value);
+      ret = RegQueryValueExW(hPreloadKey, number.c_str(), 0, &type,
+                             (LPBYTE)value, &len);
+      if (ret != ERROR_SUCCESS) {
+        if (i > preloads.size()) {
+          // 删除最大一号注册表值
+          number = std::to_wstring(i - 1);
+          RegDeleteValueW(hPreloadKey, number.c_str());
+        }
+        break;
+      }
+      if (_wcsicmp(subKey.c_str(), value) != 0) {
+        preloads.push_back(value);
+      }
+    }
+    // 重写preloads
+    for (size_t i = 0; i < preloads.size(); ++i) {
+      number = std::to_wstring(i + 1);
+      RegSetValueEx(hPreloadKey, number.c_str(), 0, REG_SZ,
+                    (const BYTE*)preloads[i].c_str(),
+                    (preloads[i].length() + 1) * sizeof(WCHAR));
+    }
+    RegCloseKey(hPreloadKey);
   }
 
   RegCloseKey(hKey);
@@ -521,8 +554,10 @@ int register_text_service(const std::wstring& tsf_path,
   shExInfo.lpDirectory = 0;
   shExInfo.nShow = SW_SHOW;
   shExInfo.hInstApp = 0;
+  DWORD exit_code = 1;
   if (ShellExecuteExW(&shExInfo)) {
     WaitForSingleObject(shExInfo.hProcess, INFINITE);
+    GetExitCodeProcess(shExInfo.hProcess, &exit_code);
     CloseHandle(shExInfo.hProcess);
   } else {
     WCHAR msg[100];
@@ -537,10 +572,100 @@ int register_text_service(const std::wstring& tsf_path,
     return 1;
   }
 
+  if (exit_code != 0) {
+    WCHAR msg[100];
+    CString str;
+    str.LoadStringW(IDS_STR_ERRREGTSF);
+    StringCchPrintfW(msg, _countof(msg), str, params.c_str());
+    MSG_NOT_SILENT_ID_CAP(silent, msg, IDS_STR_INORUN_FAILED,
+                          MB_ICONERROR | MB_OK);
+    return 1;
+  }
+
   if (register_ime)
     enable_profile(TRUE, hant);
 
   return 0;
+}
+
+// 调用 WeaselLanguageProfile.ps1 更新用户语言列表
+static language_profile_result update_user_language_profile(
+    const std::wstring& tip,
+    bool uninstall) {
+  WCHAR module_path[MAX_PATH] = {0};
+  if (!GetModuleFileNameW(NULL, module_path, _countof(module_path)))
+    return failed;
+
+  WCHAR drive[_MAX_DRIVE];
+  WCHAR dir[_MAX_DIR];
+  _wsplitpath_s(module_path, drive, _countof(drive), dir, _countof(dir), NULL, 0,
+                NULL, 0);
+  std::wstring script = std::wstring(drive) + dir + L"WeaselLanguageProfile.ps1";
+
+  WCHAR sys_dir[MAX_PATH] = {0};
+  UINT sys_len = GetSystemDirectoryW(sys_dir, _countof(sys_dir));
+  if (sys_len == 0 || sys_len >= _countof(sys_dir))
+    return failed;
+
+  std::wstring powershell =
+      std::wstring(sys_dir) + L"\\WindowsPowerShell\\v1.0\\powershell.exe";
+
+  std::wstring cmdline =
+      L"\"" + powershell +
+      L"\" -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass "
+      L"-WindowStyle Hidden -File \"" +
+      script + L"\" -Tip \"" + tip + L"\"";
+  if (uninstall)
+    cmdline += L" -Uninstall";
+
+  std::vector<WCHAR> cmd_buffer(cmdline.begin(), cmdline.end());
+  cmd_buffer.push_back(L'\0');
+
+  STARTUPINFOW si = {0};
+  si.cb = sizeof(si);
+  PROCESS_INFORMATION pi = {0};
+
+  if (!CreateProcessW(powershell.c_str(), cmd_buffer.data(), NULL, NULL, FALSE,
+                      CREATE_NO_WINDOW, NULL, NULL, &si, &pi)) {
+    return failed;
+  }
+
+  WaitForSingleObject(pi.hProcess, INFINITE);
+  DWORD exit_code = 1;
+  GetExitCodeProcess(pi.hProcess, &exit_code);
+  CloseHandle(pi.hThread);
+  CloseHandle(pi.hProcess);
+
+  if (exit_code == 0)
+    return updated;
+  if (!uninstall && exit_code == static_cast<DWORD>(language_not_found))
+    return language_not_found;
+  return failed;
+}
+
+// 按当前界面语言（简/繁/英）选择语言列表更新失败的提示文字
+static const WCHAR* language_profile_message(language_profile_result result) {
+  LANGID lang_id = GetUserDefaultUILanguage();
+  const bool english = PRIMARYLANGID(lang_id) != LANG_CHINESE;
+  const bool hant =
+      SUBLANGID(lang_id) == SUBLANG_CHINESE_TRADITIONAL ||
+      SUBLANGID(lang_id) == SUBLANG_CHINESE_HONGKONG ||
+      SUBLANGID(lang_id) == SUBLANG_CHINESE_MACAU;
+  if (english) {
+    return result == language_not_found
+               ? L"The Weasel input method was not found in the current "
+                 L"language list. Please add it manually in Windows settings."
+               : L"Failed to update the user language list. Please add the "
+                 L"Weasel input method manually in Windows settings.";
+  }
+  if (hant) {
+    return result == language_not_found
+               ? L"語言列表中未找到小狼毫輸入法，請在 Windows 設定中手動新增。"
+               : L"更新使用者語言列表失敗，請在 Windows 設定中手動新增小狼毫輸入法。";
+  }
+  return result == language_not_found
+             ? L"语言列表中未找到小狼毫输入法，请在 Windows 设置中手动添加。"
+             : L"更新用户语言列表失败，请在 Windows 设置中手动添加小狼毫输入法。";
 }
 
 int install(bool hant, bool silent, bool old_ime_support) {
@@ -577,22 +702,15 @@ int install(bool hant, bool silent, bool old_ime_support) {
     return 1;
   }
 
-  // InstallLayoutOrTip
-  // https://learn.microsoft.com/zh-cn/windows/win32/tsf/installlayoutortip
-  // example in ref page not right with "*PTF_ INSTALLLAYOUTORTIP"
-  // space inside should be removed
-  HMODULE hInputDLL = LoadLibrary(TEXT("input.dll"));
-  if (hInputDLL) {
-    PTF_INSTALLLAYOUTORTIP pfnInstallLayoutOrTip;
-    pfnInstallLayoutOrTip =
-        (PTF_INSTALLLAYOUTORTIP)GetProcAddress(hInputDLL, "InstallLayoutOrTip");
-    if (pfnInstallLayoutOrTip) {
-      if (hant)
-        (*pfnInstallLayoutOrTip)(PSZTITLE_HANT, 0);
-      else
-        (*pfnInstallLayoutOrTip)(PSZTITLE_HANS, 0);
+  // 更新用户语言列表（替代 input.dll 的 InstallLayoutOrTip）
+  if (retval == 0) {
+    language_profile_result lang_result = update_user_language_profile(
+        hant ? PSZTITLE_HANT : PSZTITLE_HANS, false);
+    if (lang_result == language_not_found || lang_result == failed) {
+      const WCHAR* msg = language_profile_message(lang_result);
+      MSG_NOT_SILENT_ID_CAP(silent, msg, IDS_STR_INSTALL_SUCCESS_CAP,
+                            MB_ICONWARNING | MB_OK);
     }
-    FreeLibrary(hInputDLL);
   }
 
   // https://learn.microsoft.com/zh-cn/windows/win32/wer/collecting-user-mode-dumps
@@ -622,6 +740,7 @@ int install(bool hant, bool silent, bool old_ime_support) {
 int uninstall(bool silent) {
   // 注销输入法
   int retval = 0;
+  bool hant = false;
 
   const WCHAR KEY[] = L"Software\\Rime\\Weasel";
   HKEY hKey;
@@ -632,21 +751,14 @@ int uninstall(bool silent) {
     DWORD len = sizeof(data);
     ret = RegQueryValueEx(hKey, L"Hant", NULL, &type, (LPBYTE)&data, &len);
     if (ret == ERROR_SUCCESS && type == REG_DWORD) {
-      HMODULE hInputDLL = LoadLibrary(TEXT("input.dll"));
-      if (hInputDLL) {
-        PTF_INSTALLLAYOUTORTIP pfnInstallLayoutOrTip;
-        pfnInstallLayoutOrTip = (PTF_INSTALLLAYOUTORTIP)GetProcAddress(
-            hInputDLL, "InstallLayoutOrTip");
-        if (pfnInstallLayoutOrTip) {
-          if (data != 0)
-            (*pfnInstallLayoutOrTip)(PSZTITLE_HANT, ILOT_UNINSTALL);
-          else
-            (*pfnInstallLayoutOrTip)(PSZTITLE_HANS, ILOT_UNINSTALL);
-        }
-        FreeLibrary(hInputDLL);
-      }
+      hant = (data != 0);
     }
     RegCloseKey(hKey);
+  }
+
+  if (update_user_language_profile(hant ? PSZTITLE_HANT : PSZTITLE_HANS,
+                                   true) != updated) {
+    retval += 1;
   }
 
   uninstall_ime_file(L".ime", silent, &register_ime);
