@@ -1,6 +1,6 @@
 # PR 16：设置中心（`Shorekeeper.Manager`）Windows 11 Fluent 2 视觉与交互重构
 
-状态：待实施｜优先级：P0/P1｜关联问题单：[2026-12-06-manager-core-contracts-and-fluent2-dark-mode.md](../issues/2026-12-06-manager-core-contracts-and-fluent2-dark-mode.md)
+状态：已完成（`-warnaserror` 自包含发布、234 项托管单测、浅/深色 `--ui-smoke` 与 `--capture-image`、单实例命名管道激活回归全绿）｜优先级：P0/P1｜关联问题单：[2026-12-06-manager-core-contracts-and-fluent2-dark-mode.md](../issues/2026-12-06-manager-core-contracts-and-fluent2-dark-mode.md)
 
 ## 目标
 

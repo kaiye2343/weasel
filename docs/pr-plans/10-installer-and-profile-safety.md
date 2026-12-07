@@ -1,6 +1,6 @@
 # PR 10：安装器安全加固与上游语言列表保护
 
-状态：待实施｜优先级：P0｜关联问题单：[2026-12-06-installer-uac-and-setup-safety.md](../issues/2026-12-06-installer-uac-and-setup-safety.md)
+状态：已完成代码与契约回归（提交 `aa24dd9`，待 CI 双架构打包与实机验收）｜优先级：P0｜关联问题单：[2026-12-06-installer-uac-and-setup-safety.md](../issues/2026-12-06-installer-uac-and-setup-safety.md)
 
 ## 目标
 

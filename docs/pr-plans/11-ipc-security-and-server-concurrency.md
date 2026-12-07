@@ -1,6 +1,6 @@
 # PR 11：IPC 安全、宿主零污染与服务端/部署器并发加固
 
-状态：待实施｜优先级：P0/P1｜关联问题单：[2026-12-06-ipc-concurrency-and-host-isolation.md](../issues/2026-12-06-ipc-concurrency-and-host-isolation.md)
+状态：已完成代码加固（提交 `53cdfa8`，待 CI 双架构原生测试与实机验收）｜优先级：P0/P1｜关联问题单：[2026-12-06-ipc-concurrency-and-host-isolation.md](../issues/2026-12-06-ipc-concurrency-and-host-isolation.md)
 
 ## 目标
 

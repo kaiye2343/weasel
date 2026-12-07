@@ -1,6 +1,6 @@
 # PR 12：TSF/IME 防丢字、COM 生命周期与 WeaselUI 安全修复（含上游同步至 `78ca35b`）
 
-状态：待实施｜优先级：P0/P1｜关联问题单：[2026-12-06-tsf-edit-session-com-and-ui-safety.md](../issues/2026-12-06-tsf-edit-session-com-and-ui-safety.md)
+状态：已完成代码与上游同步（提交 `ebf7bcb`，待 CI 双架构编译与实机验收）｜优先级：P0/P1｜关联问题单：[2026-12-06-tsf-edit-session-com-and-ui-safety.md](../issues/2026-12-06-tsf-edit-session-com-and-ui-safety.md)
 
 ## 目标
 

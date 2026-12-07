@@ -20,13 +20,13 @@
 
 | 优先级 | 计划 | 当前状态 | 对应提交 | 关键目标与边界 |
 | --- | --- | --- | --- | --- |
-| **P0** | [10 安装器安全加固与上游语言列表保护](10-installer-and-profile-safety.md) | 待实施 | - | 阻断空 `WeaselRoot` 删根漏洞、补全路径引号、等待旧服务退出、非提升拉起服务、合入上游语言档案顺序保护 |
-| **P0/P1** | [11 IPC 安全、宿主零污染与服务端并发加固](11-ipc-security-and-server-concurrency.md) | 待实施 | - | 收紧命名管道 DACL、移除宿主 `setlocale`/`ExitProcess`、修复服务端生命周期/锁/模态框死锁与 `label_format` 安全格式化 |
-| **P0/P1** | [12 TSF/IME 防丢字、COM 生命周期与渲染安全](12-tsf-ui-safety-and-upstream-sync.md) | 待实施 | - | 修复同步 `TfEditCookie` 丢字、COM 引用循环与野指针、`GdiplusBlur` 越界、`z<0` 图层顺序，语义同步上游至 `78ca35b` |
-| **P1** | [13 诊断体系重构与 C1c 有界性能采样](13-diagnostics-and-bounded-sampling.md) | 待实施 | - | 修复 `InstalledRunner()` 路径、未知参数防误重启、`LogLevel` 门控关停热路径写盘、补齐自检与 30 秒无正文采样 |
-| **P1** | [14 切出微顿与 10 字变宽 9-Slice 性能优化](14-switch-in-and-width-growth-latency.md) | 待实施 | - | 服务端缓存已发布皮肤 `UIStyle` 快照、跨销毁保留不可变位图、缓存语言栏图标、圆角阴影九宫格模板消除逐键全图模糊 |
-| **P0/P1** | [15 托管核心库与离线网页设计器契约对齐](15-core-contracts-and-designer-alignment.md) | 待实施 | - | 尾随斜杠归一化、空 YAML 与嵌套补丁兼容、词库/多词短语/WebDAV/精确打包修复、对齐设计器默认值与 `skin` 密度 |
-| **P0/P1** | [16 设置中心 Windows 11 Fluent 2 视觉与交互重构](16-settings-fluent2-refactor.md) | 待实施 | - | `.NET 10` 内置 `ThemeMode="System"`（浅/深色 + 强调色 + Win11 Mica）、横向设置行、4 组导航、独立显示页、表格短语、行级 Diff、可视化诊断页 |
+| **P0** | [10 安装器安全加固与上游语言列表保护](10-installer-and-profile-safety.md) | 已完成代码与契约回归（待 CI 打包与实机验收） | `aa24dd9` | 阻断空 `WeaselRoot` 删根漏洞、补全路径引号、等待旧服务退出、非提升拉起服务、合入上游语言档案顺序保护（`TestWeaselLanguageProfile.ps1` 通过） |
+| **P0/P1** | [11 IPC 安全、宿主零污染与服务端并发加固](11-ipc-security-and-server-concurrency.md) | 已完成代码加固（待 CI 原生编译回归） | `53cdfa8` | 收紧命名管道 DACL、移除宿主 `setlocale`/`ExitProcess`、修复服务端生命周期/锁/模态框死锁与 `label_format` 安全格式化 |
+| **P0/P1** | [12 TSF/IME 防丢字、COM 生命周期与渲染安全](12-tsf-ui-safety-and-upstream-sync.md) | 已完成代码与上游同步（待 CI 原生编译回归） | `ebf7bcb` | 修复同步 `TfEditCookie` 丢字、COM 引用循环与野指针、`GdiplusBlur` 越界、`z<0` 图层顺序，语义同步上游至 `78ca35b` |
+| **P1** | [13 诊断体系重构与 C1c 有界性能采样](13-diagnostics-and-bounded-sampling.md) | 已完成代码与托管/解析回归 | `69bed6b` | 修复 `InstalledRunner()` 路径、未知参数防误重启、`LogLevel` 门控关停热路径写盘、2MiB 活动日志脱敏与 30 秒无正文采样（单测与 `native_diagnostics_test.cjs` 全绿） |
+| **P1** | [14 切出微顿与 10 字变宽 9-Slice 性能优化](14-switch-in-and-width-growth-latency.md) | 已完成代码优化（待 CI 预览基准与实机体验） | `de8e639` | 服务端缓存已发布皮肤 `UIStyle` 快照、跨销毁保留不可变位图、缓存语言栏图标、圆角阴影九宫格模板消除逐键全图模糊 |
+| **P0/P1** | [15 托管核心库与离线网页设计器契约对齐](15-core-contracts-and-designer-alignment.md) | 已完成 | `efdf5ba` | 尾随斜杠归一化、空 YAML 与嵌套补丁兼容、词库/多词短语/WebDAV/精确打包修复、对齐设计器默认值与 `skin` 密度（托管/设计器/无头浏览器全绿） |
+| **P0/P1** | [16 设置中心 Windows 11 Fluent 2 视觉与交互重构](16-settings-fluent2-refactor.md) | 已完成（本批提交） | 本批 `HEAD` | `.NET 10` 内置 `ThemeMode="System"`（浅/深色 + 强调色 + Win11 Mica）、横向 `SettingRow`、4 组导航+搜索、独立候选显示页、表格短语、行级红绿 Diff、可视化诊断页 |
 
 ## 推荐推进顺序
 

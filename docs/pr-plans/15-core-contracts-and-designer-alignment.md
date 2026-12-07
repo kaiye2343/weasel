@@ -1,6 +1,6 @@
 # PR 15：托管核心库（`Shorekeeper.Core`）与离线网页设计器（`designer/`）契约对齐
 
-状态：待实施｜优先级：P0/P1｜关联问题单：[2026-12-06-manager-core-contracts-and-fluent2-dark-mode.md](../issues/2026-12-06-manager-core-contracts-and-fluent2-dark-mode.md)
+状态：已完成（提交 `efdf5ba`，234 项托管测试、64 项设计器逻辑测试与 32 项无头浏览器回归全绿）｜优先级：P0/P1｜关联问题单：[2026-12-06-manager-core-contracts-and-fluent2-dark-mode.md](../issues/2026-12-06-manager-core-contracts-and-fluent2-dark-mode.md)
 
 ## 目标
 

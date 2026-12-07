@@ -1,6 +1,6 @@
 # PR 13：诊断体系重构与 C1c 有界性能采样打通
 
-状态：待实施｜优先级：P1｜关联问题单：[2026-12-06-diagnostics-hot-log-and-switch-latency.md](../issues/2026-12-06-diagnostics-hot-log-and-switch-latency.md)
+状态：已完成代码与托管/解析回归（提交 `69bed6b`，待 CI 原生探针回归与实机验收）｜优先级：P1｜关联问题单：[2026-12-06-diagnostics-hot-log-and-switch-latency.md](../issues/2026-12-06-diagnostics-hot-log-and-switch-latency.md)
 
 ## 目标
 

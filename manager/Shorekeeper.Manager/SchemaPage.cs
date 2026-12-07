@@ -1,4 +1,3 @@
-using System.Collections.ObjectModel;
 using System.Windows;
 using System.Windows.Controls;
 using Shorekeeper.Core;
@@ -11,29 +10,115 @@ public sealed class SchemaRow(SchemaInfo info)
     public bool Enabled { get; set; } = info.Enabled;
     public string Name => Info.Name;
     public string Id => Info.Id;
-    public string Details => $"版本：{Info.Version}    作者：{Info.Author}\n依赖：{Info.Dependencies}\n来源：{Info.Source}";
+    public string Details
+    {
+        get
+        {
+            var parts = new List<string>();
+            if (!string.IsNullOrWhiteSpace(Info.Version)) parts.Add("版本 " + Info.Version);
+            if (!string.IsNullOrWhiteSpace(Info.Author)) parts.Add("作者 " + Info.Author);
+            parts.Add("来源 " + Info.Source);
+            string line1 = string.Join("  ·  ", parts);
+            return string.IsNullOrWhiteSpace(Info.Dependencies) || Info.Dependencies == "[]"
+                ? line1
+                : $"{line1}\n依赖：{Info.Dependencies}";
+        }
+    }
 }
+
 public sealed class SchemaPage : UserControl, ISettingsPage
 {
+    readonly ManagerContext context;
     readonly RimeSettings settings;
-    readonly ObservableCollection<SchemaRow> rows;
+    readonly List<SchemaRow> rows;
     readonly string[] initial;
+    readonly StackPanel listHost = new();
+
     public SchemaPage(ManagerContext context)
     {
-        settings = new(context.Root); rows = new(settings.Schemas().Select(s => new SchemaRow(s))); initial = rows.Where(r => r.Enabled).Select(r => r.Id).ToArray();
-        var body = new StackPanel(); body.Children.Add(Elements.Text("启用的方案", 20)); body.Children.Add(Elements.Text("勾选以启用；使用上移／下移调整切换菜单顺序。缺失依赖不会被自动删除。", 13, true));
-        var list = new ListBox { ItemsSource = rows, MinHeight = 260, MaxHeight = 430 };
-        // Use a template so enabled state and dependency details remain visible.
-        var factory = new FrameworkElementFactory(typeof(StackPanel)); factory.SetValue(StackPanel.MarginProperty, new Thickness(10));
-        var check = new FrameworkElementFactory(typeof(CheckBox)); check.SetBinding(CheckBox.ContentProperty, new System.Windows.Data.Binding("Name")); check.SetBinding(CheckBox.IsCheckedProperty, new System.Windows.Data.Binding("Enabled") { Mode = System.Windows.Data.BindingMode.TwoWay });
-        check.AddHandler(CheckBox.CheckedEvent, new RoutedEventHandler((_, _) => context.MarkChanged())); check.AddHandler(CheckBox.UncheckedEvent, new RoutedEventHandler((_, _) => context.MarkChanged())); factory.AppendChild(check);
-        var details = new FrameworkElementFactory(typeof(TextBlock)); details.SetBinding(TextBlock.TextProperty, new System.Windows.Data.Binding("Details")); details.SetValue(TextBlock.FontSizeProperty, 12.0); details.SetValue(TextBlock.TextWrappingProperty, TextWrapping.Wrap); details.SetValue(TextBlock.MarginProperty, new Thickness(24, 6, 0, 0)); factory.AppendChild(details);
-        list.ItemTemplate = new DataTemplate { VisualTree = factory }; body.Children.Add(list);
-        var buttons = new WrapPanel();
-        void Move(int direction) { int index = list.SelectedIndex, next = index + direction; if (index < 0 || next < 0 || next >= rows.Count) return; rows.Move(index, next); list.SelectedIndex = next; context.MarkChanged(); }
-        buttons.Children.Add(Elements.Button("上移", () => Move(-1))); buttons.Children.Add(Elements.Button("下移", () => Move(1))); body.Children.Add(buttons);
-        Content = Elements.Scroll(Elements.Card(body));
+        this.context = context;
+        settings = new(context.Root);
+        rows = settings.Schemas().Select(s => new SchemaRow(s)).ToList();
+        initial = rows.Where(r => r.Enabled).Select(r => r.Id).ToArray();
+
+        var panel = new StackPanel();
+        panel.Children.Add(Elements.SectionHeader(
+            "启用的输入方案与切换顺序",
+            "开启右侧开关以启用方案；使用上下箭头调整 Ctrl+` / F4 方案菜单顺序。缺失文件的已启用方案会保留可见，避免误删。"));
+        panel.Children.Add(listHost);
+        RebuildRows();
+
+        Content = Elements.Scroll(panel);
     }
+
+    void RebuildRows()
+    {
+        listHost.Children.Clear();
+        for (int i = 0; i < rows.Count; i++)
+        {
+            int index = i;
+            var row = rows[i];
+
+            var controls = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+
+            if (row.Info.Source == "缺少文件")
+            {
+                var warn = Elements.Badge("缺少方案文件", BadgeTone.Caution);
+                warn.Margin = new(0, 0, 10, 0);
+                controls.Children.Add(warn);
+            }
+
+            var upBtn = new Button
+            {
+                Content = Elements.Icon("\uE74A", 12),
+                Width = 32,
+                Height = 32,
+                Padding = new(0),
+                Margin = new(0, 0, 4, 0),
+                IsEnabled = index > 0,
+                ToolTip = "上移顺序"
+            };
+            upBtn.Click += (_, _) => Move(index, -1);
+
+            var downBtn = new Button
+            {
+                Content = Elements.Icon("\uE74B", 12),
+                Width = 32,
+                Height = 32,
+                Padding = new(0),
+                Margin = new(0, 0, 14, 0),
+                IsEnabled = index < rows.Count - 1,
+                ToolTip = "下移顺序"
+            };
+            downBtn.Click += (_, _) => Move(index, 1);
+
+            var toggle = Elements.Toggle(row.Enabled, isOn =>
+            {
+                row.Enabled = isOn;
+                context.MarkChanged();
+            });
+
+            controls.Children.Add(upBtn);
+            controls.Children.Add(downBtn);
+            controls.Children.Add(toggle);
+
+            listHost.Children.Add(new SettingRow(
+                title: $"{row.Name}  ({row.Id})",
+                subtitle: row.Details,
+                control: controls,
+                icon: "\uE8FD"));
+        }
+    }
+
+    void Move(int index, int delta)
+    {
+        int next = index + delta;
+        if (index < 0 || next < 0 || next >= rows.Count) return;
+        (rows[index], rows[next]) = (rows[next], rows[index]);
+        RebuildRows();
+        context.MarkChanged();
+    }
+
     public bool IsDirty => !initial.SequenceEqual(rows.Where(r => r.Enabled).Select(r => r.Id));
     public ConfigurationPlan Preview() => IsDirty ? settings.PreviewSchemas(rows.Where(r => r.Enabled).Select(r => r.Id)) : new([]);
     public void Saved() { }

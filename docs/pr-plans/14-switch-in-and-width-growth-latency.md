@@ -1,6 +1,6 @@
 # PR 14：切出微顿消除与 10 字长句变宽 9-Slice 性能优化
 
-状态：待实施｜优先级：P1｜关联问题单：[2026-12-06-diagnostics-hot-log-and-switch-latency.md](../issues/2026-12-06-diagnostics-hot-log-and-switch-latency.md)
+状态：已完成代码优化（提交 `de8e639`，待 CI 预览性能基准与实机验收）｜优先级：P1｜关联问题单：[2026-12-06-diagnostics-hot-log-and-switch-latency.md](../issues/2026-12-06-diagnostics-hot-log-and-switch-latency.md)
 
 ## 目标
 

@@ -3,22 +3,39 @@ using YamlDotNet.RepresentationModel;
 
 namespace Shorekeeper.Core;
 
-public sealed record SettingsModule(string Id, string Name, string Description);
+public sealed record SettingsModule(
+    string Id,
+    string Name,
+    string Description,
+    string Group = "输入与方案",
+    string Icon = "\uE713",
+    bool UsesSchemaScope = false,
+    string Keywords = "");
+
 public static class SettingsModules
 {
+    public static IReadOnlyList<string> Groups { get; } =
+    [
+        "输入与方案",
+        "外观与候选",
+        "词库与同步",
+        "系统与维护"
+    ];
+
     public static IReadOnlyList<SettingsModule> All { get; } = new[]
     {
-        new SettingsModule("general", "通用与候选显示", "管理中英文切换、方案快捷键与候选显示。"),
-        new SettingsModule("schemas", "输入方案", "选择启用的方案，调整方案顺序并查看依赖。"),
-        new SettingsModule("wanxiang", "万象输入", "兼容万象现有能力；专属选项按方案能力显示。"),
-        new SettingsModule("keys", "按键与标点", "为全局或指定方案设置按键和全半角标点。"),
-        new SettingsModule("dictionary", "词库与模型", "导入自定义词库，管理官方快照与语法模型。"),
-        new SettingsModule("subscriptions", "扩展词库与订阅", "下载游戏、动漫等扩展词库，按方案启用并管理更新与回退。"),
-        new SettingsModule("skins", "皮肤", "独立导入、预览与选择皮肤，不修改输入方案。"),
-        new SettingsModule("scenes", "场景", "工作与日常共用基础词库，分别保存学习数据。"),
-        new SettingsModule("backup", "备份与恢复", "审阅配置修改，恢复保存前的配置。"),
-        new SettingsModule("sync", "同步", "按需传输官方快照，再交由 Rime 合并。"),
-        new SettingsModule("diagnostics", "诊断", "问题1：先保存现场，再恢复。")
+        new SettingsModule("general", "通用输入", "管理中英文切换、Caps Lock 与方案切换快捷键。", "输入与方案", "\uE765", true, "Shift Caps Lock 中英文 切换 快捷键 热键 switcher"),
+        new SettingsModule("schemas", "输入方案", "选择启用的方案，调整切换顺序并查看依赖。", "输入与方案", "\uE8FD", false, "方案 启用 排序 依赖 schema_list"),
+        new SettingsModule("wanxiang", "万象输入", "兼容万象现有能力；全双拼、模糊音、长词注音与场景快捷短语。", "输入与方案", "\uE87A", true, "万象 全拼 双拼 自然码 小鹤 微软 搜狗 模糊音 纠错 上下文 快捷短语 长词注音 Lua"),
+        new SettingsModule("keys", "按键与标点", "为全局或指定方案设置按键绑定和全半角标点。", "输入与方案", "\uE92E", true, "按键 绑定 标点 全角 半角 YAML key_binder punctuator"),
+        new SettingsModule("display", "候选窗与显示", "管理每页候选数、横竖排、注音位置、字号、显示密度与位置避让。", "外观与候选", "\uE7F4", true, "候选 候选数 横排 竖排 注音 拼音 字号 字体 密度 紧凑 标准 位置 偏移 间距 避让 DPI display.json"),
+        new SettingsModule("skins", "皮肤与外观", "独立导入、预览与启用皮肤包，不修改输入方案。", "外观与候选", "\uE771", false, "皮肤 外观 变体 导入 导出 设计器 rimeskin"),
+        new SettingsModule("dictionary", "词库与模型", "导入自定义词库，管理官方快照与语法模型。", "词库与同步", "\uE8F1", true, "词库 TSV 静态词库 语法 模型 gram 快照"),
+        new SettingsModule("subscriptions", "扩展词库与订阅", "按需下载游戏、动漫等扩展词库，按方案启用并管理更新与回退。", "词库与同步", "\uE896", true, "扩展词库 订阅 下载 游戏 动漫 更新 回退 moetype"),
+        new SettingsModule("scenes", "独立场景", "工作与日常共用基础词库，分别保存学习数据与场景短语。", "词库与同步", "\uE8F4", false, "场景 工作 日常 独立学习 work daily 快照"),
+        new SettingsModule("sync", "WebDAV 同步", "按需传输官方快照，再交由 Rime 合并。", "词库与同步", "\uE895", false, "同步 WebDAV 坚果云 跨设备 快照 凭据"),
+        new SettingsModule("backup", "备份与恢复", "审阅配置修改历史，恢复保存前的配置。", "系统与维护", "\uE81C", false, "备份 恢复 历史 修改记录 回退"),
+        new SettingsModule("diagnostics", "健康与诊断", "问题1：先保存现场，再恢复；检查编译健康与 30 秒性能采样。", "系统与维护", "\uE9D9", false, "健康 诊断 问题1 现场 日志 性能 采样 脱敏 进程 提权")
     };
 }
 
@@ -53,8 +70,8 @@ public sealed class RimeSettings
         new SettingDefinition("general", "ascii_composer/switch_key/Shift_R", "右 Shift", "choice", "commit_text", "独立配置右侧 Shift。", SwitchChoices),
         new SettingDefinition("general", "ascii_composer/good_old_caps_lock", "Caps Lock 切换英文", "bool", "true", "使用 Rime 的 Caps Lock 切换逻辑。"),
         new SettingDefinition("general", "switcher/hotkeys", "方案切换快捷键", "yaml-sequence", "[Control+grave, F4]", "Rime 快捷键列表，例如 [Control+grave, F4]。", GlobalOnly: true),
-        new SettingDefinition("general", "menu/page_size", "每页候选数", "number", "5", "范围 1—10；当前方案可以覆盖全局默认。"),
-        new SettingDefinition("general", "style/horizontal", "横排候选", "bool", "true", "小狼毫原生候选窗设置；系统应用自行绘制的候选列表可能不同。", WeaselOnly: true),
+        new SettingDefinition("display", "menu/page_size", "每页候选数", "number", "5", "范围 1—10；当前方案可以覆盖全局默认。"),
+        new SettingDefinition("display", "style/horizontal", "横排候选", "bool", "true", "小狼毫原生候选窗设置；系统应用自行绘制的候选列表可能不同。", WeaselOnly: true),
         new SettingDefinition("keys", "key_binder/bindings", "按键绑定", "yaml-sequence", "[]", "Rime 列表格式；每项包含 when、accept，以及 send、toggle 或 set 等动作。"),
         new SettingDefinition("keys", "punctuator/half_shape", "半角标点", "yaml-map", "{}", "Rime 标点映射；字符可以映射到文本、列表或合法动作映射。"),
         new SettingDefinition("keys", "punctuator/full_shape", "全角标点", "yaml-map", "{}", "与半角标点分别设置，支持方案专属补丁。"),

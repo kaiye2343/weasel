@@ -50,7 +50,38 @@ static class SettingsTests
         string modelFile = Path.Combine(temp, "test-lts.gram"); File.WriteAllText(modelFile, "test-model"); service.ImportModel(modelFile);
         check(service.Models().Contains("test-lts"), "model import and scan");
         reject(() => service.ImportModel(modelFile), "model import never overwrites existing file");
-        check(SettingsModules.All.Select(m => m.Id).Distinct().Count() == 11 && SettingsModules.All.Any(m => m.Id == "subscriptions"), "module registry includes dictionary subscriptions independently of skin variants");
+        check(SettingsModules.All.Select(m => m.Id).Distinct().Count() == 12 &&
+              SettingsModules.All.Any(m => m.Id == "subscriptions") &&
+              SettingsModules.All.Any(m => m.Id == "display") &&
+              SettingsModules.All.Select(m => m.Group).Distinct().SequenceEqual(SettingsModules.Groups),
+            "module registry includes standalone display and subscriptions across four navigation groups");
+        check(count.Module == "display" && horizontal.Module == "display", "candidate count and horizontal layout belong to display module");
+
+        var diffModified = UnifiedDiff.Build("default.custom.yaml", "patch:\n  menu/page_size: 5\n  keep: 1\n", "patch:\n  menu/page_size: 8\n  keep: 1\n");
+        check(!diffModified.IsNewFile && !diffModified.IsDeletedFile &&
+              diffModified.AddedCount == 1 && diffModified.RemovedCount == 1 &&
+              diffModified.Lines.Any(l => l.Kind == DiffLineKind.HunkHeader) &&
+              diffModified.Lines.Any(l => l.Kind == DiffLineKind.Removed && l.Text.Contains("5")) &&
+              diffModified.Lines.Any(l => l.Kind == DiffLineKind.Added && l.Text.Contains("8")),
+            "UnifiedDiff builds line-level added/removed hunks");
+        var diffDeleted = UnifiedDiff.Build("weasel.custom.yaml", "patch:\n  style/horizontal: true\n", null);
+        check(diffDeleted.IsDeletedFile && diffDeleted.RemovedCount == 2, "UnifiedDiff marks deleted file removal lines");
+        var diffTruncated = UnifiedDiff.Build("big.dict.yaml", new string('a', 200), new string('b', 200), maxContentLength: 40);
+        check(diffTruncated.Lines.Any(l => l.Kind == DiffLineKind.Notice), "UnifiedDiff appends truncation notice when content exceeds preview cap");
+
+        string previewSceneRoot = Path.Combine(temp, "preview-scene");
+        Directory.CreateDirectory(previewSceneRoot);
+        File.WriteAllText(Path.Combine(previewSceneRoot, "wanxiang.schema.yaml"),
+            "schema:\n  schema_id: wanxiang\n  name: 万象\n  dependencies: [chars]\nswitches:\n  - name: s2s\n  - name: context_reorder\n");
+        File.WriteAllText(Path.Combine(previewSceneRoot, "default.yaml"), "schema_list:\n  - schema: wanxiang\n");
+        var previewProfiles = new RimeProfiles(previewSceneRoot);
+        var scenePlan = previewProfiles.PreviewCreate("study");
+        check(scenePlan.Changes.Count == 6 && !File.Exists(Path.Combine(previewSceneRoot, "wanxiang_study.schema.yaml")),
+            "PreviewCreate builds 6-file scene plan without mutating disk");
+        scenePlan.Save(previewSceneRoot);
+        check(File.Exists(Path.Combine(previewSceneRoot, "wanxiang_study.schema.yaml")) &&
+              new RimeSettings(previewSceneRoot).Schemas().Any(s => s.Id == "wanxiang_study" && s.Enabled),
+            "saved PreviewCreate plan enables new scene in schema_list");
 
         string rootA = Path.Combine(temp, "workspace-status-a"), rootB = Path.Combine(temp, "workspace-status-b");
         var status = new WorkspaceStatusTracker();

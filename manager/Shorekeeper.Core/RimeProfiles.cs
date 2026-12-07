@@ -242,9 +242,15 @@ public sealed class RimeProfiles
     static string ShortcutDictionary(string id, IReadOnlyList<ShortcutEntry> phrases) =>
         $"---\nname: shortcuts_{id}\nversion: '1.0'\nsort: by_weight\nuse_preset_vocabulary: false\nimport_tables: [custom_phrase]\n...\n" +
         (phrases.Count == 0 ? "" : string.Join('\n', phrases.Select(p => $"{p.Phrase}\t{p.Code}\t{p.Weight}")) + "\n");
-    public void Create(string id)
+    public ConfigurationPlan PreviewCreate(string id)
     {
-        string target = Schema(id); if (File.Exists(target) || File.Exists(Custom(id)) || File.Exists(Path.Combine(Root, id + ".dict.yaml"))) throw new IOException("场景或同名词库已存在。");
+        string target = Schema(id);
+        string customPath = Custom(id);
+        string dictPath = Path.Combine(Root, id + ".dict.yaml");
+        string shortcutsDictPath = Path.Combine(Root, $"shortcuts_{id}.dict.yaml");
+        string shortcutsSchemaPath = Path.Combine(Root, $"shortcuts_{id}.schema.yaml");
+        string defaultCustomPath = Path.Combine(Root, "default.custom.yaml");
+        if (File.Exists(target) || File.Exists(customPath) || File.Exists(dictPath)) throw new IOException("场景或同名词库已存在。");
         var doc = Read(Path.Combine(Root, "wanxiang.schema.yaml"));
         if (doc.Children.Count == 0) throw new InvalidDataException("请先安装万象Base。");
         var schema = Map(doc, "schema"); schema.Children[new YamlScalarNode("schema_id")] = new YamlScalarNode("wanxiang_" + id);
@@ -266,7 +272,7 @@ public sealed class RimeProfiles
         patch.Add($"switches/@{FindSwitch(Switches(doc), "s2s")}/reset", "0");
         patch.Add($"switches/@{FindSwitch(Switches(doc), "context_reorder")}/reset", "1");
         patch.Add("translator/packs", new YamlSequenceNode(new YamlScalarNode(id)));
-        var defaults = Read(Path.Combine(Root, "default.custom.yaml")); var defaultPatch = Map(defaults, "patch");
+        var defaults = Read(defaultCustomPath); var defaultPatch = Map(defaults, "patch");
         if (!defaultPatch.Children.TryGetValue("schema_list", out var node))
         {
             var reader = new RimeSettings(Root);
@@ -278,15 +284,17 @@ public sealed class RimeProfiles
         }
         if (node is not YamlSequenceNode list) throw new InvalidDataException("原方案列表格式不支持。");
         list.Add(new YamlMappingNode { { "schema", "wanxiang_" + id } });
-        WriteBatchBackedUp(new Dictionary<string, string>
-        {
-            [target] = Serialize(doc), [Custom(id)] = Serialize(custom),
-            [Path.Combine(Root, id + ".dict.yaml")] = $"---\nname: {id}\nversion: '1.0'\nsort: by_weight\n...\n",
-            [Path.Combine(Root, $"shortcuts_{id}.dict.yaml")] = ShortcutDictionary(id, []),
-            [Path.Combine(Root, $"shortcuts_{id}.schema.yaml")] = $"schema:\n  schema_id: shortcuts_{id}\n  name: '场景短语·{id}'\n  version: '1.0'\nspeller:\n  alphabet: abcdefghijklmnopqrstuvwxyz0123456789\n  delimiter: \" '\"\ntranslator:\n  dictionary: shortcuts_{id}\n  prism: shortcuts_{id}\n  enable_user_dict: false\nengine:\n  processors: [speller, selector, express_editor]\n  segmentors: [abc_segmentor]\n  translators: [table_translator]\n",
-            [Path.Combine(Root, "default.custom.yaml")] = Serialize(defaults)
-        });
+        string Before(string path) => File.Exists(path) ? File.ReadAllText(path) : "";
+        return new([
+            new ConfigChange(target, Before(target), Serialize(doc)),
+            new ConfigChange(customPath, Before(customPath), Serialize(custom)),
+            new ConfigChange(dictPath, Before(dictPath), $"---\nname: {id}\nversion: '1.0'\nsort: by_weight\n...\n"),
+            new ConfigChange(shortcutsDictPath, Before(shortcutsDictPath), ShortcutDictionary(id, [])),
+            new ConfigChange(shortcutsSchemaPath, Before(shortcutsSchemaPath), $"schema:\n  schema_id: shortcuts_{id}\n  name: '场景短语·{id}'\n  version: '1.0'\nspeller:\n  alphabet: abcdefghijklmnopqrstuvwxyz0123456789\n  delimiter: \" '\"\ntranslator:\n  dictionary: shortcuts_{id}\n  prism: shortcuts_{id}\n  enable_user_dict: false\nengine:\n  processors: [speller, selector, express_editor]\n  segmentors: [abc_segmentor]\n  translators: [table_translator]\n"),
+            new ConfigChange(defaultCustomPath, Before(defaultCustomPath), Serialize(defaults))
+        ]);
     }
+    public void Create(string id) => PreviewCreate(id).Save(Root);
     public void ImportDictionary(string id, string source)
     {
         ValidateId(id);
