@@ -117,6 +117,19 @@ class WeaselTSF : public ITfTextInputProcessorEx,
                        BOOL endUI = TRUE);
   BOOL _ShowInlinePreedit(com_ptr<ITfContext> pContext,
                           const std::shared_ptr<weasel::Context> context);
+  BOOL _StartCompositionSync(TfEditCookie ec,
+                             ITfContext* pContext,
+                             BOOL fCUASWorkaroundEnabled);
+  void _EndCompositionSync(TfEditCookie ec,
+                           ITfContext* pContext,
+                           BOOL clear,
+                           BOOL endUI = TRUE);
+  BOOL _ShowInlinePreeditSync(TfEditCookie ec,
+                              ITfContext* pContext,
+                              const std::shared_ptr<weasel::Context>& context);
+  BOOL _InsertTextSync(TfEditCookie ec,
+                       ITfContext* pContext,
+                       const std::wstring& ext);
   void _UpdateComposition(com_ptr<ITfContext> pContext);
   BOOL _IsComposing();
   BOOL _IsCurrentComposition(ITfComposition* pComposition);
@@ -186,19 +199,6 @@ class WeaselTSF : public ITfTextInputProcessorEx,
   void _EnableLanguageBar(BOOL enable);
 
   BOOL _InsertText(com_ptr<ITfContext> pContext, const std::wstring& ext);
-  BOOL _StartCompositionSync(TfEditCookie ec,
-                             ITfContext* pContext,
-                             BOOL fCUASWorkaroundEnabled);
-  void _EndCompositionSync(TfEditCookie ec,
-                           ITfContext* pContext,
-                           BOOL clear,
-                           BOOL endUI = TRUE);
-  BOOL _ShowInlinePreeditSync(TfEditCookie ec,
-                              ITfContext* pContext,
-                              const std::shared_ptr<weasel::Context>& context);
-  BOOL _InsertTextSync(TfEditCookie ec,
-                       ITfContext* pContext,
-                       const std::wstring& ext);
 
   void _DeleteCandidateList();
 
