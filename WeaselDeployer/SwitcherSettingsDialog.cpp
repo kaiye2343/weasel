@@ -16,7 +16,7 @@ SwitcherSettingsDialog::SwitcherSettingsDialog(RimeSwitcherSettings* settings)
 
 SwitcherSettingsDialog::~SwitcherSettingsDialog() {
   if (api_ && available_.list) {
-    api_->free_schema_list(&available_);
+    api_->schema_list_destroy(&available_);
     available_ = {0};
   }
 }
@@ -24,18 +24,19 @@ SwitcherSettingsDialog::~SwitcherSettingsDialog() {
 void SwitcherSettingsDialog::Populate() {
   if (!settings_)
     return;
+  loaded_ = false;
+  schema_list_.DeleteAllItems();
   if (available_.list) {
-    api_->free_schema_list(&available_);
+    api_->schema_list_destroy(&available_);
     available_ = {0};
   }
   api_->get_available_schema_list(settings_, &available_);
   RimeSchemaList selected = {0};
   api_->get_selected_schema_list(settings_, &selected);
   if (available_.size > static_cast<size_t>((std::numeric_limits<int>::max)())) {
-    api_->free_schema_list(&selected);
+    api_->schema_list_destroy(&selected);
     return;
   }
-  schema_list_.DeleteAllItems();
   int k = 0;
   std::set<RimeSchemaInfo*> recruited;
   for (size_t i = 0; i < selected.size; ++i) {
@@ -66,7 +67,7 @@ void SwitcherSettingsDialog::Populate() {
       ++k;
     }
   }
-  api_->free_schema_list(&selected);
+  api_->schema_list_destroy(&selected);
   auto hotkeys_str = api_->get_hotkeys(settings_);
   if (hotkeys_str) {
     std::wstring txt = u8tow(hotkeys_str);

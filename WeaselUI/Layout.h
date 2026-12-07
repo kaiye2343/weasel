@@ -13,6 +13,7 @@
    style.layout_type != UIStyle::LAYOUT_HORIZONTAL_FULLSCREEN)
 
 namespace weasel {
+const int MAX_CANDIDATES_COUNT = 100;
 class GraphicsRoundRectPath : public Gdiplus::GraphicsPath {
  public:
   GraphicsRoundRectPath() {};

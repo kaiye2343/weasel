@@ -7,7 +7,6 @@
 #pragma comment(lib, "dwrite.lib")
 
 namespace weasel {
-const int MAX_CANDIDATES_COUNT = 100;
 const int STATUS_ICON_SIZE = GetSystemMetrics(SM_CXICON);
 
 class StandardLayout : public Layout {
