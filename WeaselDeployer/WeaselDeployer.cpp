@@ -77,8 +77,8 @@ int wmain(int argc, wchar_t* argv[]) {
     DetachGuiConsole();
   }
 
-  LoadWeaselLogLevelFromRegistry();
   HINSTANCE hInstance = GetModuleHandle(NULL);
+  LoadWeaselLogLevelFromRegistry();
   LANGID langId = get_language_id();
   SetThreadUILanguage(langId);
   SetThreadLocale(langId);

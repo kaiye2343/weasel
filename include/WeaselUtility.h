@@ -368,15 +368,10 @@ inline bool IsWeaselRenderTraceEnabled() {
   return false;
 }
 
-inline std::string current_time();
-
 class DebugStream {
  public:
   DebugStream() : enabled_(IsWeaselLogEnabled()) {}
-  DebugStream(const char* file, int line) : enabled_(IsWeaselLogEnabled()) {
-    if (enabled_)
-      *this << "[" << current_time() << " " << file << ":" << line << "] ";
-  }
+  inline DebugStream(const char* file, int line);
   ~DebugStream() {
     if (enabled_)
       OutputDebugString(ss.str().c_str());
@@ -422,6 +417,12 @@ inline std::string current_time() {
   return oss.str();
 }
 #define DEBUG DebugStream(__FILE__, __LINE__)
+
+inline DebugStream::DebugStream(const char* file, int line)
+    : enabled_(IsWeaselLogEnabled()) {
+  if (enabled_)
+    *this << "[" << current_time() << " " << file << ":" << line << "] ";
+}
 
 using wstring = std::wstring;
 using string = std::string;
