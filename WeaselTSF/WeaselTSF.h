@@ -127,6 +127,9 @@ class WeaselTSF : public ITfTextInputProcessorEx,
   BOOL _ShowInlinePreeditSync(TfEditCookie ec,
                               ITfContext* pContext,
                               const std::shared_ptr<weasel::Context>& context);
+  // Removes inline preedit text already written into the host document when a
+  // session switches to a mode that must not own it (the ".default" switcher).
+  void _ClearInlinePreeditSync(TfEditCookie ec, ITfContext* pContext);
   BOOL _InsertTextSync(TfEditCookie ec,
                        ITfContext* pContext,
                        const std::wstring& ext);

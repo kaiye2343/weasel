@@ -121,4 +121,114 @@ int main() {
     auto noAvoid = PlaceCandidateWindow(zeroBottom, rect(work), scale(650), scale(170), rect(frame0), layers, 0, scale(6), 0, false, minSpan);
     assert(noAvoid.above && noAvoid.y == zeroBottom.top - scale(6) - scale(frame0.bottom));
   }
+  // A 1.2 s option toast must dodge an already visible candidate panel. A
+  // candidate panel anchored below the caret occupies the space below it, so
+  // the toast moves above; an above-anchored panel pushes the toast below.
+  SkinRect toastCaret{200, 300, 350, 324};
+  SkinRect toastWork{0, 0, 1200, 900};
+  SkinRect toastFrame{0, 0, 300, 40};
+  const std::vector<SkinRect> noImages;
+  auto overlaps = [](const CandidateWindowPosition& placed, SkinRect caret,
+                     SkinRect frame, int height) {
+    const int top = placed.y + frame.top;
+    const int bottom = placed.y + frame.top + height;
+    return top < caret.bottom && bottom > caret.top;
+  };
+  for (int candidatePreference : {0, 1, -1}) {
+    const bool above =
+        NotificationPanelAbove(toastCaret, toastWork, 40, candidatePreference);
+    assert(!above);
+    auto toasted = PlaceNotificationToast(toastCaret, toastWork, 300, 40,
+                                          toastFrame, noImages, 0, 6,
+                                          candidatePreference, true, true);
+    assert(toasted.above && !toasted.constrained);
+    assert(toasted.y == 254 && toasted.x == 200);
+    // The candidate panel owns the caret's below side; the toast must clear it.
+    SkinRect candidate{toasted.x, 330, toasted.x + 300, 370};
+    assert(candidate.top >= toasted.y + 40);
+    assert(!overlaps(toasted, toastCaret, toastFrame, 40));
+  }
+  {
+    // An above-anchored candidate panel flips the toast to the caret's other
+    // side, which is the space the panel leaves free.
+    assert(NotificationPanelAbove(toastCaret, toastWork, 40, 2));
+    auto toasted = PlaceNotificationToast(toastCaret, toastWork, 300, 40,
+                                          toastFrame, noImages, 0, 6, 2, true,
+                                          true);
+    assert(!toasted.above && !toasted.constrained);
+    assert(toasted.y == 330);
+    SkinRect candidate{toasted.x, 254, toasted.x + 300, 294};
+    assert(candidate.bottom <= toastCaret.top - 6);
+    assert(!overlaps(toasted, toastCaret, toastFrame, 40));
+  }
+  {
+    // Screen bounds win over the opposite-side preference, but the toast still
+    // stays inside the work area.
+    auto topEdge = PlaceNotificationToast({200, 10, 350, 34}, toastWork, 300,
+                                          40, toastFrame, noImages, 0, 6, 2,
+                                          true, true);
+    assert(!topEdge.above && topEdge.y == 40 && !topEdge.constrained);
+    auto bottomEdge = PlaceNotificationToast({200, 850, 350, 874}, toastWork,
+                                             300, 40, toastFrame, noImages, 0,
+                                             6, 0, true, true);
+    assert(bottomEdge.above && bottomEdge.y >= toastWork.top);
+    assert(bottomEdge.y + 40 <= toastWork.bottom);
+    // Near the bottom band where a 140 px candidate panel flips above the caret
+    // but a 40 px toast still fits below, the toast stays below instead of
+    // colliding with the flipped candidate panel above.
+    SkinRect bottomBandCaret{200, 776, 350, 800};
+    for (int candidatePreference : {0, 1, -1}) {
+      auto bottomBand = PlaceNotificationToast(
+          bottomBandCaret, toastWork, 300, 40, toastFrame, noImages, 0, 6,
+          candidatePreference, true, true, 140);
+      assert(!bottomBand.above && !bottomBand.constrained &&
+             bottomBand.y == 806);
+    }
+    // Symmetric top band: an above-preferred 140 px candidate panel flips below
+    // the caret, leaving room for the 40 px toast above.
+    auto topBand = PlaceNotificationToast({200, 80, 350, 104}, toastWork, 300,
+                                          40, toastFrame, noImages, 0, 6, 2,
+                                          true, true, 140);
+    assert(topBand.above && !topBand.constrained && topBand.y == 34);
+  }
+  {
+    // Repeated presses of the same shortcut must not drift: the function is
+    // pure, so identical inputs give byte-identical output every time.
+    auto first = PlaceNotificationToast(toastCaret, toastWork, 300, 40,
+                                        toastFrame, noImages, 12, 6, 0, true,
+                                        true);
+    for (int repeat = 0; repeat < 30; ++repeat) {
+      auto next = PlaceNotificationToast(toastCaret, toastWork, 300, 40,
+                                         toastFrame, noImages, 12, 6, 0, true,
+                                         true);
+      assert(next.x == first.x && next.y == first.y &&
+             next.above == first.above &&
+             next.constrained == first.constrained);
+    }
+  }
+  {
+    // Without a visible candidate panel the historical below-first placement is
+    // preserved exactly.
+    auto legacy = PlaceNotificationToast(toastCaret, toastWork, 300, 40,
+                                        toastFrame, noImages, 0, 6, 0, true,
+                                        false);
+    auto expected = PlaceCandidateWindow(toastCaret, toastWork, 300, 40,
+                                        toastFrame, noImages, 0, 6, 1, true, 0);
+    assert(legacy.x == expected.x && legacy.y == expected.y);
+    assert(!legacy.above && legacy.y == 330);
+    // Near the bottom edge the documented flip-up fallback still applies.
+    auto flipped = PlaceNotificationToast({200, 850, 350, 874}, toastWork, 300,
+                                          40, toastFrame, noImages, 0, 6, 0,
+                                          true, false);
+    assert(flipped.above && flipped.y == 804);
+  }
+  // The toast placement obeys DPI scaling exactly like the candidate window.
+  for (int percent : {100, 150, 200}) {
+    auto q = [percent](int value) { return value * percent / 100; };
+    auto atDpi = PlaceNotificationToast(
+        {q(200), q(300), q(350), q(324)}, {0, 0, q(1200), q(900)}, q(300),
+        q(40), {0, 0, q(300), q(40)}, noImages, q(12), q(6), 0, true, true);
+    // x is caret.left + offsetX; y is caret.top - gap - frame.bottom.
+    assert(atDpi.above && atDpi.x == q(212) && atDpi.y == q(254));
+  }
 }

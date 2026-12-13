@@ -234,7 +234,7 @@ void VHorizontalLayout::DoLayout(CDCHandle dc, PDWR pDWR) {
   _contentSize.SetSize(width + offsetX, height + offsetY);
 
   // calc page indicator
-  if (page_en && candidates_count && !_style.inline_preedit) {
+  if (page_en && candidates_count && !IsInlinePreedit()) {
     int _prey = _contentSize.cy - offsetY - real_margin_y +
                 _style.hilite_padding_y - pgh;
     int _prex = (_preeditRect.left + _preeditRect.right) / 2 - pgszl.cx / 2;
@@ -533,7 +533,7 @@ void VHorizontalLayout::DoLayoutWithWrap(CDCHandle dc, PDWR pDWR) {
   _contentRect.SetRect(0, 0, _contentSize.cx, _contentSize.cy);
 
   // calc page indicator
-  if (page_en && candidates_count && !_style.inline_preedit) {
+  if (page_en && candidates_count && !IsInlinePreedit()) {
     int _prey = _contentSize.cy - offsetY - real_margin_y +
                 _style.hilite_padding_y - pgh;
     int _prex = (_preeditRect.left + _preeditRect.right) / 2 - pgszl.cx / 2;
@@ -564,14 +564,14 @@ void VHorizontalLayout::DoLayoutWithWrap(CDCHandle dc, PDWR pDWR) {
           _roundInfo[i].IsBottomLeftNeedToRound = false;
         }
         if (i == 0) {
-          _roundInfo[i].IsTopLeftNeedToRound = _style.inline_preedit;
+          _roundInfo[i].IsTopLeftNeedToRound = IsInlinePreedit();
           if (col_cnt == 0)
             _roundInfo[i].IsTopRightNeedToRound = true;
         }
         if (i == candidates_count - 1) {
           _roundInfo[i].IsBottomRightNeedToRound = true;
           if (col_cnt == 0)
-            _roundInfo[i].IsBottomLeftNeedToRound = _style.inline_preedit;
+            _roundInfo[i].IsBottomLeftNeedToRound = IsInlinePreedit();
         }
 
         if (i > 0 && col_of_candidate[i] == col_cnt && col_cnt > 0 &&
@@ -579,7 +579,7 @@ void VHorizontalLayout::DoLayoutWithWrap(CDCHandle dc, PDWR pDWR) {
           _roundInfo[i].IsTopRightNeedToRound = true;
         if (i + 1 < candidates_count && col_of_candidate[i] == 0 &&
             col_cnt > 0 && col_of_candidate[i + 1] == 1)
-          _roundInfo[i].IsBottomLeftNeedToRound = _style.inline_preedit;
+          _roundInfo[i].IsBottomLeftNeedToRound = IsInlinePreedit();
       }
     }
   } else {
@@ -595,21 +595,21 @@ void VHorizontalLayout::DoLayoutWithWrap(CDCHandle dc, PDWR pDWR) {
           _roundInfo[i].IsBottomLeftNeedToRound = false;
         }
         if (i == 0) {
-          _roundInfo[i].IsTopRightNeedToRound = _style.inline_preedit;
+          _roundInfo[i].IsTopRightNeedToRound = IsInlinePreedit();
           if (col_cnt == 0)
             _roundInfo[i].IsTopLeftNeedToRound = true;
         }
         if (i == candidates_count - 1) {
           _roundInfo[i].IsBottomLeftNeedToRound = true;
           if (col_cnt == 0)
-            _roundInfo[i].IsBottomRightNeedToRound = _style.inline_preedit;
+            _roundInfo[i].IsBottomRightNeedToRound = IsInlinePreedit();
         }
         if (i > 0 && col_of_candidate[i] == col_cnt && col_cnt > 0 &&
             col_of_candidate[i - 1] == (col_cnt - 1))
           _roundInfo[i].IsTopLeftNeedToRound = true;
         if (i + 1 < candidates_count && col_of_candidate[i] == 0 &&
             col_cnt > 0 && col_of_candidate[i + 1] == 1)
-          _roundInfo[i].IsBottomRightNeedToRound = _style.inline_preedit;
+          _roundInfo[i].IsBottomRightNeedToRound = IsInlinePreedit();
       }
     }
   }

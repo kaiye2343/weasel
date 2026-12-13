@@ -445,6 +445,30 @@ BOOL WeaselTSF::_ShowInlinePreeditSync(
   return TRUE;
 }
 
+void WeaselTSF::_ClearInlinePreeditSync(TfEditCookie ec, ITfContext* pContext) {
+  if (!pContext || !_pComposition)
+    return;
+  com_ptr<ITfRange> pRangeComposition;
+  if (_pComposition->GetRange(&pRangeComposition) == S_OK &&
+      pRangeComposition) {
+    // Drop display attributes before emptying the composition range so hosts
+    // clear styling across the full preedit span rather than an empty anchor.
+    _ClearCompositionDisplayAttributes(ec, pContext);
+    pRangeComposition->SetText(ec, 0, L"", 0);
+    pRangeComposition->Collapse(ec, TF_ANCHOR_END);
+    TF_SELECTION tfSelection = {};
+    tfSelection.range = pRangeComposition;
+    tfSelection.style.ase = TF_AE_NONE;
+    tfSelection.style.fInterimChar = FALSE;
+    pContext->SetSelection(ec, 1, &tfSelection);
+  }
+  // Forget the cached string unconditionally: the document no longer matches
+  // it, so a later _ShowInlinePreeditSync must rewrite the range.
+  _hasLastInlinePreedit = false;
+  _lastInlinePreedit.clear();
+  _lastInlineCursor = -1;
+}
+
 BOOL WeaselTSF::_ShowInlinePreedit(
     com_ptr<ITfContext> pContext,
     const std::shared_ptr<weasel::Context> context) {

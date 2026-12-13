@@ -159,8 +159,11 @@ void weasel::StandardLayout::_PrepareRoundInfo(CDCHandle& dc) {
   int layout_type = (_style.layout_type >= 0 && _style.layout_type < 5)
                         ? tmp[_style.layout_type]
                         : UIStyle::LAYOUT_VERTICAL;
+  // Everything below keys off the same effective inline state the layouts use,
+  // so a ".default" switcher keeps the text row and its corner rounding.
+  const bool inline_preedit = IsInlinePreedit();
   bool textHemispherical = false, cand0Hemispherical = false;
-  if (!_style.inline_preedit) {
+  if (!inline_preedit) {
     CRect textRect(_preeditRect);
     textRect.InflateRect(_style.hilite_padding_x, _style.hilite_padding_y);
     textHemispherical = _IsHighlightOverCandidateWindow(textRect, dc);
@@ -267,20 +270,20 @@ void weasel::StandardLayout::_PrepareRoundInfo(CDCHandle& dc) {
         else if (i == candidates_count - 1)  // LAST_CAND
           type = 2;
         _roundInfo[i].IsTopLeftNeedToRound =
-            is_to_round_corner[layout_type][_style.inline_preedit][type][0];
+            is_to_round_corner[layout_type][inline_preedit][type][0];
         _roundInfo[i].IsBottomLeftNeedToRound =
-            is_to_round_corner[layout_type][_style.inline_preedit][type][1];
+            is_to_round_corner[layout_type][inline_preedit][type][1];
         _roundInfo[i].IsTopRightNeedToRound =
-            is_to_round_corner[layout_type][_style.inline_preedit][type][2];
+            is_to_round_corner[layout_type][inline_preedit][type][2];
         _roundInfo[i].IsBottomRightNeedToRound =
-            is_to_round_corner[layout_type][_style.inline_preedit][type][3];
+            is_to_round_corner[layout_type][inline_preedit][type][3];
         _roundInfo[i].Hemispherical = current_hemispherical_dome_status;
       }
       // fix round info for vetical text layout when vertical_text_left_to_right
       // is set
       if (_style.layout_type == UIStyle::LAYOUT_VERTICAL_TEXT &&
           _style.vertical_text_left_to_right) {
-        if (_style.inline_preedit) {
+        if (inline_preedit) {
           if (candidates_count > 1) {
             _roundInfo[candidates_count - 1].IsTopLeftNeedToRound =
                 !_roundInfo[candidates_count - 1].IsTopLeftNeedToRound;
@@ -380,8 +383,11 @@ void StandardLayout::UpdateStatusIconLayout(int* width, int* height) {
 }
 
 bool StandardLayout::IsInlinePreedit() const {
+  // The ".default" switcher renders its caption inside the panel, so the layout
+  // must reserve the text row even when inline preedit is enabled globally.
   return _style.inline_preedit &&
          (_style.client_caps & weasel::INLINE_PREEDIT_CAPABLE) != 0 &&
+         _status.schema_id != L".default" &&
          _style.layout_type != UIStyle::LAYOUT_VERTICAL_FULLSCREEN &&
          _style.layout_type != UIStyle::LAYOUT_HORIZONTAL_FULLSCREEN;
 }

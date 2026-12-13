@@ -93,4 +93,52 @@ inline CandidateWindowPosition PlaceCandidateWindow(
   const int y = clamp(wantedY, work.top, work.bottom - height);
   return {x, y, useAbove, y != wantedY || width > work.right - work.left || height > work.bottom - work.top};
 }
+
+// Which vertical side a candidate panel anchored at `caret` will occupy.
+// Preference follows ResolveCandidatePlacement: -1 native, 0 auto, 1 below and
+// 2 above. Matches PlaceCandidateWindow's edge flip when the preferred side
+// cannot fit `candidateHeight` and the opposite side has more room.
+inline bool NotificationPanelAbove(SkinRect caret, SkinRect work,
+                                   int candidateHeight,
+                                   int candidatePreference) {
+  const int belowRoom = work.bottom - caret.bottom;
+  const int aboveRoom = caret.top - work.top;
+  if (candidatePreference == 2)
+    return !(aboveRoom < candidateHeight && belowRoom > aboveRoom);
+  return belowRoom < candidateHeight && aboveRoom > belowRoom;
+}
+
+// Places a transient notification toast relative to the caret.
+// When candidateActive is true (a TSF candidate panel is currently shown),
+// prefers the opposite vertical side of the caret from the candidate panel to
+// prevent Z-order occlusion, falling back only when screen bounds force it.
+// `candidateHeightHint` estimates the candidate panel height when deciding
+// whether the panel flipped near a screen edge (defaults to the toast height).
+inline CandidateWindowPosition PlaceNotificationToast(
+    SkinRect caret,
+    SkinRect work,
+    int width,
+    int height,
+    SkinRect frame,
+    const std::vector<SkinRect>& images,
+    int offsetX,
+    int gap,
+    int candidatePreference,
+    bool avoidDecorations,
+    bool candidateActive,
+    int candidateHeightHint = 0) {
+  // Without a visible candidate panel the historical below-first behaviour
+  // stays untouched: preference 1 keeps the flip-up fallback near the edge.
+  int toastPreference = 1;
+  if (candidateActive) {
+    const int panelHeight = (std::max)(height, candidateHeightHint);
+    toastPreference = NotificationPanelAbove(caret, work, panelHeight,
+                                             candidatePreference)
+                          ? 1
+                          : 2;
+  }
+  return PlaceCandidateWindow(caret, work, width, height, frame, images,
+                              offsetX, gap, toastPreference, avoidDecorations,
+                              0);
+}
 }  // namespace weasel

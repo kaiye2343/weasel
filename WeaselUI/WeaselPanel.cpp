@@ -311,7 +311,7 @@ void WeaselPanel::Refresh() {
   // switching / simp-trad switching / error tips), and not in schema menu
   // 2. inline preedit without candidates
   bool inline_no_candidates =
-      (m_style.inline_preedit && m_candidateCount == 0) && !show_tips;
+      (_EffectiveInlinePreedit() && m_candidateCount == 0) && !show_tips;
   hide_candidates = inline_no_candidates ||
                     (margin_negative && !show_tips && !show_schema_menu);
 
@@ -569,7 +569,7 @@ LRESULT WeaselPanel::OnLeftClickedDown(UINT uMsg,
     }
   }
   {
-    if (!m_style.inline_preedit && m_candidateCount != 0 &&
+    if (!_EffectiveInlinePreedit() && m_candidateCount != 0 &&
         COLORNOTTRANSPARENT(m_style.prevpage_color) &&
         COLORNOTTRANSPARENT(m_style.nextpage_color)) {
       // click prepage
@@ -1228,7 +1228,7 @@ bool WeaselPanel::_DrawPreedit(const Text& text,
       _TextOut(rcText, t.c_str(), t.length(), m_style.text_color, txtFormat);
     }
     // draw pager mark if not inline_preedit if necessary
-    if (m_candidateCount && !m_style.inline_preedit &&
+    if (m_candidateCount && !_EffectiveInlinePreedit() &&
         COLORNOTTRANSPARENT(m_style.prevpage_color) &&
         COLORNOTTRANSPARENT(m_style.nextpage_color)) {
       const std::wstring pre = L"<";
@@ -1608,8 +1608,8 @@ void WeaselPanel::DoPaint(CDCHandle dc) {
       }
     }
     // Cache only the fixed base. Candidate highlights, annotations and text stay live.
-    const bool background = (!m_ctx.empty() && !m_style.inline_preedit) ||
-        (m_style.inline_preedit && (m_candidateCount || !m_ctx.aux.empty()));
+    const bool background = (!m_ctx.empty() && !_EffectiveInlinePreedit()) ||
+        (_EffectiveInlinePreedit() && (m_candidateCount || !m_ctx.aux.empty()));
     const CRect backrc = m_layout->GetContentRect();
     const CSize offset(m_layout->offsetX, m_layout->offsetY);
     const size_t baseBytes = size_t(rcw.Width()) * rcw.Height() * 4;
@@ -2111,6 +2111,41 @@ void WeaselPanel::_RepositionWindow(const bool& adj) {
         width, height, {frame.left, frame.top, frame.right, frame.bottom}, images,
         DPI_SCALE(m_placement.offset_x), DPI_SCALE(m_placement.gap),
         placementPreference, m_placement.avoid_decorations, minSpan);
+    m_istorepos = false;
+    SetWindowPos(HWND_TOPMOST, placed.x, placed.y, 0, 0,
+                 SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOREDRAW);
+    return;
+  }
+  // A 1.2 s option notification while Rime is composing must not land under the
+  // candidate panel that the TSF side repaints a few milliseconds later.
+  // Place it on the opposite side of the caret and never rewrite m_inputPos:
+  // repeated Ctrl + T presses would otherwise walk the window up or down.
+  const bool toastDuringComposition =
+      (m_is_toast_notification ||
+       (!m_ctx.aux.empty() && m_ctx.cinfo.empty() && m_ctx.preedit.empty())) &&
+      m_status.composing && m_candidateCount == 0 && !hide_candidates &&
+      rcWorkArea.right > rcWorkArea.left &&
+      rcWorkArea.bottom > rcWorkArea.top;
+  if (toastDuringComposition && m_layout) {
+    const SkinRect caret =
+        m_has_caret ? SkinRect{m_caret_rect.left, m_caret_rect.top,
+                               m_caret_rect.right, m_caret_rect.bottom}
+                    : SkinRect{m_inputPos.left, m_inputPos.top,
+                               m_inputPos.right, m_inputPos.bottom};
+    CRect frame = m_layout->GetContentRect();
+    frame.OffsetRect(m_skin_origin);
+    std::vector<SkinRect> images;
+    for (auto image : m_skin_rects) {
+      image.OffsetRect(m_skin_origin);
+      images.push_back({image.left, image.top, image.right, image.bottom});
+    }
+    auto placed = PlaceNotificationToast(
+        caret, {rcWorkArea.left, rcWorkArea.top, rcWorkArea.right,
+                rcWorkArea.bottom},
+        width, height, {frame.left, frame.top, frame.right, frame.bottom},
+        images, DPI_SCALE(m_placement.offset_x), DPI_SCALE(m_placement.gap),
+        placementPreference, m_placement.avoid_decorations, true,
+        DPI_SCALE(140));
     m_istorepos = false;
     SetWindowPos(HWND_TOPMOST, placed.x, placed.y, 0, 0,
                  SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOREDRAW);

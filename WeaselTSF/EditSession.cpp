@@ -45,8 +45,16 @@ STDMETHODIMP WeaselTSF::DoEditSession(TfEditCookie ec) {
     } else if (!_status.composing && _IsComposing()) {
       _EndCompositionSync(ec, _pEditSessionContext, true, TRUE);
     }
-    if (_IsComposing() && config.inline_preedit) {
+    // The ".default" schema is the switcher menu; its caption belongs to the
+    // candidate panel only and must never reach the host document.
+    const bool allowInlinePreedit =
+        config.inline_preedit && _status.schema_id != L".default";
+    if (_IsComposing() && allowInlinePreedit) {
       _ShowInlinePreeditSync(ec, _pEditSessionContext, context);
+    } else if (_IsComposing() && _hasLastInlinePreedit) {
+      // Mid-composition switch (Ctrl + ` after typing) leaves the previous
+      // inline string in the document, where a host focus change can commit it.
+      _ClearInlinePreeditSync(ec, _pEditSessionContext);
     }
   }
 

@@ -70,6 +70,10 @@ class WeaselPanel
   void RedrawWindow();
   void ReloadPlacement();
   void SetPlacementPath(const std::filesystem::path& path) { m_placement_path = path; ReloadPlacement(); }
+  // Inline on purpose: tools/test-native-regressions.ps1 links this header
+  // with the historical 549eb69 WeaselPanel.cpp, which cannot define it.
+  void SetToastNotification(bool value) { m_is_toast_notification = value; }
+  bool IsToastNotification() const { return m_is_toast_notification; }
 
   static VOID CALLBACK OnTimer(_In_ HWND hwnd,
                                _In_ UINT uMsg,
@@ -84,6 +88,12 @@ class WeaselPanel
     return (int)(t * dpiScaleLayout);
   }
   void _InitFontRes(bool forced = false);
+  // Panel-side mirror of StandardLayout::IsInlinePreedit() for the decisions
+  // taken before a layout exists. The ".default" switcher renders its caption
+  // inside the panel, so it must count as a non-inline session here too.
+  bool _EffectiveInlinePreedit() const {
+    return m_style.inline_preedit && m_status.schema_id != L".default";
+  }
   void _CaptureRect(CRect& rect);
   bool m_mouse_entry = false;
   CPoint m_lastMousePos = {-1, -1};
@@ -196,6 +206,10 @@ class WeaselPanel
   BYTE m_candidateCount;
 
   bool hide_candidates = true;
+  // Set while UIImpl::ShowWithTimeout shows a 1.2 s option notification, so the
+  // panel can dodge an already visible candidate window instead of stacking on
+  // top of the same caret corner.
+  bool m_is_toast_notification = false;
   bool m_sticky;
   // for multi font_face & font_point
   PDWR pDWR;

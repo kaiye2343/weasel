@@ -218,7 +218,7 @@ void weasel::VerticalLayout::DoLayout(CDCHandle dc, PDWR pDWR) {
       (id >= 0 && id < candidates_count && id < MAX_CANDIDATES_COUNT) ? id : 0;
   _highlightRect = _candidateRects[safeId];
   // calc page indicator
-  if (page_en && candidates_count && !_style.inline_preedit) {
+  if (page_en && candidates_count && !IsInlinePreedit()) {
     int _prex = _contentSize.cx - offsetX - real_margin_x +
                 _style.hilite_padding_x - pgw;
     int _prey = (_preeditRect.top + _preeditRect.bottom) / 2 - pgszl.cy / 2;

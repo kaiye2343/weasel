@@ -1173,10 +1173,16 @@ bool RimeWithWeaselHandler::_Respond(WeaselSessionId ipc_id, EatLine eat) {
   }
 
   bool is_composing = false;
+  // The switcher menu (Ctrl + `) reports itself as the ".default" schema while
+  // being composed. Its caption is a panel title, never text typed into the
+  // host: inline preedit must stay off for the whole menu session.
+  bool is_schema_menu = false;
   RIME_STRUCT(RimeStatus, status);
   static const std::wstring Bool_wstring[] = {L"0", L"1"};
   if (rime_api->get_status(session_id, &status)) {
     is_composing = !!status.is_composing;
+    is_schema_menu =
+        status.schema_id && std::strcmp(status.schema_id, ".default") == 0;
     actions.push_back("status");
     body.append(L"status.ascii_mode=")
         .append(Bool_wstring[!!status.is_ascii_mode])
@@ -1316,8 +1322,12 @@ bool RimeWithWeaselHandler::_Respond(WeaselSessionId ipc_id, EatLine eat) {
 
   // configuration information
   actions.push_back("config");
+  // Report the effective value only; the stored style keeps the user's setting
+  // so leaving the switcher restores inline preedit on the very next response.
+  const bool effective_inline_preedit =
+      session_status.style.inline_preedit && !is_schema_menu;
   body.append(L"config.inline_preedit=")
-      .append(std::to_wstring((int)session_status.style.inline_preedit))
+      .append(std::to_wstring((int)effective_inline_preedit))
       .append(L"\n");
 
   // style

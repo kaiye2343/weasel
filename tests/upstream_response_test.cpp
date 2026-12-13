@@ -259,6 +259,31 @@ int main() try {
   Check(!probeReport.stages[static_cast<size_t>(performance::Stage::CoreProcessKey)].available,
         "fake response fixture does not claim core computation timing");
 #endif
+  // The Ctrl + ` switcher reports schema_id ".default"; its caption is a panel
+  // title, so the response must switch inline preedit off without rewriting the
+  // stored style. Leaving the switcher restores it on the very next response.
+  // The pre-fix responder baseline cannot satisfy this by construction.
+#ifndef LEGACY_RESPONSE
+  {
+    RimeWithWeaselHandler h;
+    auto& style = h.get_session_status(1).style;
+    style.preedit_type = UIStyle::COMPOSITION;
+    style.inline_preedit = true;
+    const char* previousSchema = inputStatus.schema_id;
+    inputStatus.schema_id = const_cast<char*>(".default");
+    Result menu = Respond(h);
+    Check(!menu.config.inline_preedit,
+          "switcher menu must not request inline preedit");
+    Check(h.get_session_status(1).style.inline_preedit,
+          "switcher menu must not rewrite the stored inline preedit setting");
+    Check(menu.status.schema_id == L".default", "switcher schema id reported");
+    inputStatus.schema_id = const_cast<char*>("wanxiang_daily");
+    Result normal = Respond(h);
+    Check(normal.config.inline_preedit,
+          "leaving the switcher restores inline preedit immediately");
+    inputStatus.schema_id = const_cast<char*>(previousSchema);
+  }
+#endif
   std::cout << "PASS response/parser: modes, Unicode, escaping, candidates, style, failure, release; const comparisons\n";
   return 0;
 } catch (const std::exception& e) {

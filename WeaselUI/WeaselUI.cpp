@@ -50,6 +50,9 @@ UINT_PTR UIImpl::timer = 0;
 void UIImpl::Show() {
   if (!panel.IsWindow())
     return;
+  // A normal candidate display always drops the transient notification marker
+  // so a stale toast never keeps steering later placements.
+  panel.SetToastNotification(false);
   bool needsPaint = !shown || !panel.IsWindowVisible();
   const bool wasRepositioned = panel.GetIsReposition();
   if (!shown) panel.ReloadPlacement();
@@ -69,6 +72,7 @@ void UIImpl::Show() {
 void UIImpl::Hide() {
   if (!panel.IsWindow())
     return;
+  panel.SetToastNotification(false);
   panel.ShowWindow(SW_HIDE);
   shown = false;
   painted_while_hidden = false;
@@ -82,6 +86,11 @@ void UIImpl::ShowWithTimeout(size_t millisec) {
   if (!panel.IsWindow())
     return;
   DLOG(INFO) << "ShowWithTimeout: " << millisec;
+  // Mark the window as a transient notification and refresh local placement
+  // so the toast dodges a candidate panel already on screen. Update() stretched
+  // the layout just before this call, so reloading also repositions it.
+  panel.SetToastNotification(true);
+  panel.ReloadPlacement();
   panel.ShowWindow(SW_SHOWNA);
   shown = true;
   SetPropW(panel.m_hWnd, L"Weasel.UIImpl", reinterpret_cast<HANDLE>(this));

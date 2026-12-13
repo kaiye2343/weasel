@@ -181,7 +181,7 @@ void HorizontalLayout::DoLayout(CDCHandle dc, PDWR pDWR) {
   _contentRect.SetRect(0, 0, _contentSize.cx, _contentSize.cy);
 
   // calc page indicator
-  if (page_en && candidates_count && !_style.inline_preedit) {
+  if (page_en && candidates_count && !IsInlinePreedit()) {
     int _prex = _contentSize.cx - offsetX - real_margin_x +
                 _style.hilite_padding_x - pgw;
     int _prey = (_preeditRect.top + _preeditRect.bottom) / 2 - pgszl.cy / 2;
@@ -231,7 +231,7 @@ void HorizontalLayout::DoLayout(CDCHandle dc, PDWR pDWR) {
         _roundInfo[i].IsBottomLeftNeedToRound = true;
       if (i + 1 < candidates_count && i + 1 < MAX_CANDIDATES_COUNT &&
           row_of_candidate[i] == 0 && row_of_candidate[i + 1] == 1)
-        _roundInfo[i].IsTopRightNeedToRound = _style.inline_preedit;
+        _roundInfo[i].IsTopRightNeedToRound = IsInlinePreedit();
     }
   }
   // truely draw content size calculation

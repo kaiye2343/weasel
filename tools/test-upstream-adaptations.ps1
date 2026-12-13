@@ -99,4 +99,49 @@ CompileAbort 'abort-current' $composition 0
 $oldComposition = git -C $project show '17b5c22:WeaselTSF/Composition.cpp'
 if ($LASTEXITCODE -ne 0) { throw 'Missing host-termination baseline' }
 CompileAbort 'abort-before-fix' ($oldComposition -join "`n") 1
-Write-Output 'PASS upstream adaptations: real response/client and optional cursor, baseline semantics, hover, abort lifecycle with negative controls, product version'
+# The Ctrl + ` switcher (schema_id ".default") must never own inline preedit:
+# its caption is a panel title. Compile the production StandardLayout predicate,
+# and use the pre-fix body from HEAD^ as a negative control.
+function CompileSwitcherInline([string]$name, [string]$layoutSource, [int]$expected) {
+  $body = Extract $layoutSource 'bool StandardLayout::IsInlinePreedit() const {' 'bool StandardLayout::ShouldDisplayStatusIcon() const {'
+  [IO.File]::WriteAllText((Join-Path $scratch 'switcher_inline_preedit_under_test.inc'), $body, $utf8)
+  & cl /nologo /EHsc /std:c++17 /utf-8 /MT "/I$scratch" "/I$project/include" "/I$env:BOOST_ROOT" `
+    tests/switcher_inline_preedit_test.cpp "/Fo$scratch/$name.obj" "/Fe:$scratch/$name.exe"
+  if ($LASTEXITCODE -ne 0) { throw "Switcher inline preedit compilation failed: $name" }
+  CheckExe "$scratch/$name.exe" $expected
+}
+$standardLayout = [IO.File]::ReadAllText((Join-Path $project 'WeaselUI/StandardLayout.cpp'))
+CompileSwitcherInline 'switcher-inline-current' $standardLayout 0
+$baselineLayout = git -C $project show 'a6e00c2:WeaselUI/StandardLayout.cpp'
+if ($LASTEXITCODE -ne 0) { throw 'Missing switcher inline preedit baseline' }
+$legacyLayout = ($baselineLayout -join "`n")
+if ($legacyLayout -notmatch 'bool StandardLayout::IsInlinePreedit\(\) const \{') {
+  throw 'Switcher inline preedit negative-control seam changed'
+}
+if ($legacyLayout -match 'schema_id != L"\.default"') {
+  throw 'Switcher inline preedit negative control is already fixed'
+}
+CompileSwitcherInline 'switcher-inline-before-fix' $legacyLayout 1
+# Behaviour contract for the two paths that cannot be compiled in this fixture:
+# the server must stop advertising inline preedit for the switcher, and the TSF
+# edit session must refuse to write the caption and must clean a stale string.
+$editSession = [IO.File]::ReadAllText((Join-Path $project 'WeaselTSF/EditSession.cpp'))
+if ($editSession -notmatch 'config\.inline_preedit && _status\.schema_id != L"\.default"') {
+  throw 'EditSession no longer gates inline preedit on the switcher schema'
+}
+if ($editSession -notmatch '_ClearInlinePreeditSync\(ec, _pEditSessionContext\)') {
+  throw 'EditSession no longer clears a stale inline string on the switcher'
+}
+$compositionSource = [IO.File]::ReadAllText((Join-Path $project 'WeaselTSF/Composition.cpp'))
+if ($compositionSource -notmatch 'void WeaselTSF::_ClearInlinePreeditSync\(TfEditCookie ec, ITfContext\* pContext\)') {
+  throw 'Missing _ClearInlinePreeditSync definition'
+}
+$respondSource = [IO.File]::ReadAllText((Join-Path $project 'RimeWithWeasel/RimeWithWeasel.cpp'))
+if ($respondSource -notmatch 'is_schema_menu' -or
+    $respondSource -notmatch 'effective_inline_preedit') {
+  throw 'Server response no longer suppresses inline preedit for the switcher'
+}
+if ($respondSource -match 'session_status\.style\.inline_preedit = false') {
+  throw 'Server response must not rewrite the stored inline preedit setting'
+}
+Write-Output 'PASS upstream adaptations: real response/client and optional cursor, baseline semantics, hover, abort lifecycle with negative controls, product version, switcher inline suppression'
