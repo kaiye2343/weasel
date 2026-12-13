@@ -300,7 +300,12 @@ public sealed class DictionarySubscriptions
         RimeSettings.ValidateSchemaId(schema);
         string file = Safe(schema + ".custom.yaml");
         var patch = RimeSettings.ReadNode(RimeSettings.Parse(File.Exists(file) ? File.ReadAllText(file) : ""), "patch");
-        return RimeSettings.ReadNode(patch!, "translator/packs/+") is YamlSequenceNode list && list.Children.OfType<YamlScalarNode>().Any(n => n.Value == "sub_" + id);
+        if (patch == null) return false;
+        string target = "sub_" + id;
+        return (RimeSettings.ReadNode(patch, "translator/packs/+") is YamlSequenceNode appendList &&
+                appendList.Children.OfType<YamlScalarNode>().Any(n => n.Value == target))
+            || (RimeSettings.ReadNode(patch, "translator/packs") is YamlSequenceNode flatList &&
+                flatList.Children.OfType<YamlScalarNode>().Any(n => n.Value == target));
     }
 
     public DictionaryCompatibilityReport AnalyzeCompatibility(string id, string schema)
@@ -312,6 +317,69 @@ public sealed class DictionarySubscriptions
         return BuildReport(schema, dictionary, allowed);
     }
 
+    static (string Key, YamlSequenceNode List) ResolvePacksPatchTarget(YamlMappingNode patch)
+    {
+        // Do not flatten or replace another author's nested/reference patches.
+        foreach (string conflict in new[] { "translator", "translator/packs/__patch" })
+            if (patch.Children.ContainsKey(conflict))
+                throw new InvalidDataException("方案包含复杂 packs 补丁，请先在原配置中管理，订阅保持已下载状态。");
+
+        const string flatKey = "translator/packs";
+        const string appendKey = "translator/packs/+";
+        bool hasFlat = patch.Children.ContainsKey(flatKey);
+        bool hasAppend = patch.Children.ContainsKey(appendKey);
+        if (hasFlat && hasAppend)
+            throw new InvalidDataException("方案同时包含 translator/packs 与 translator/packs/+ 补丁，请先在原配置中整理，订阅保持已下载状态。");
+
+        if (hasFlat)
+        {
+            if (patch.Children[flatKey] is not YamlSequenceNode flatList || flatList.Children.Any(n => n is not YamlScalarNode))
+                throw new InvalidDataException("方案包含复杂 packs 补丁，请先在原配置中管理，订阅保持已下载状态。");
+            return (flatKey, flatList);
+        }
+
+        var current = hasAppend
+            ? patch.Children[appendKey] as YamlSequenceNode ?? throw new InvalidDataException("packs 追加补丁必须为列表。")
+            : new YamlSequenceNode();
+        if (current.Children.Any(n => n is not YamlScalarNode))
+            throw new InvalidDataException("packs 列表格式不受支持。");
+        return (appendKey, current);
+    }
+
+    static void SyncShortAbbrevPacks(YamlMappingNode patch, string dictionaryName, bool enabled)
+    {
+        if (!patch.Children.TryGetValue(new YamlScalarNode("short_abbrev"), out var shortNode) ||
+            shortNode is not YamlMappingNode shortMap)
+            return;
+        var packsKey = new YamlScalarNode("packs");
+        YamlSequenceNode? packs;
+        if (shortMap.Children.TryGetValue(packsKey, out var existing))
+        {
+            if (existing is not YamlSequenceNode seq || seq.Children.Any(n => n is not YamlScalarNode))
+                return;
+            packs = seq;
+        }
+        else
+        {
+            if (!enabled) return;
+            packs = new YamlSequenceNode();
+        }
+
+        if (enabled)
+        {
+            if (!packs.Children.OfType<YamlScalarNode>().Any(n => n.Value == dictionaryName))
+                packs.Add(dictionaryName);
+            shortMap.Children[packsKey] = packs;
+        }
+        else
+        {
+            foreach (var entry in packs.Children.OfType<YamlScalarNode>().Where(n => n.Value == dictionaryName).ToList())
+                packs.Children.Remove(entry);
+            if (packs.Children.Count == 0)
+                shortMap.Children.Remove(packsKey);
+        }
+    }
+
     public ConfigurationPlan PreviewEnable(string id, string schema, bool enabled, bool allowSkipIncompatible = false)
     {
         RimeSettings.ValidateSchemaId(schema); var subscription = Read(id);
@@ -319,12 +387,7 @@ public sealed class DictionarySubscriptions
         var doc = RimeSettings.Parse(before);
         if (!doc.Children.TryGetValue("patch", out var patchNode)) doc.Add("patch", patchNode = new YamlMappingNode());
         var patch = patchNode as YamlMappingNode ?? throw new InvalidDataException("patch 不是映射。");
-        const string key = "translator/packs/+";
-        // Do not flatten or replace another author's nested/reference patches.
-        foreach (string conflict in new[] { "translator", "translator/packs", "translator/packs/__patch" })
-            if (patch.Children.ContainsKey(conflict)) throw new InvalidDataException("方案包含复杂 packs 补丁，请先在原配置中管理，订阅保持已下载状态。");
-        var current = patch.Children.TryGetValue(key, out var node) ? node as YamlSequenceNode ?? throw new InvalidDataException("packs 追加补丁必须为列表。") : new YamlSequenceNode();
-        if (current.Children.Any(n => n is not YamlScalarNode)) throw new InvalidDataException("packs 列表格式不受支持。");
+        var (key, current) = ResolvePacksPatchTarget(patch);
         var changes = new List<ConfigChange>();
         if (enabled)
         {
@@ -344,8 +407,13 @@ public sealed class DictionarySubscriptions
                 changes.Add(Change(Index(id), Json(subscription)));
             }
             if (!current.Children.OfType<YamlScalarNode>().Any(n => n.Value == subscription.DictionaryName)) current.Add(subscription.DictionaryName);
+            SyncShortAbbrevPacks(patch, subscription.DictionaryName, true);
         }
-        else foreach (var entry in current.Children.OfType<YamlScalarNode>().Where(n => n.Value == subscription.DictionaryName).ToList()) current.Children.Remove(entry);
+        else
+        {
+            foreach (var entry in current.Children.OfType<YamlScalarNode>().Where(n => n.Value == subscription.DictionaryName).ToList()) current.Children.Remove(entry);
+            SyncShortAbbrevPacks(patch, subscription.DictionaryName, false);
+        }
         if (current.Children.Count == 0) patch.Children.Remove(new YamlScalarNode(key)); else patch.Children[new YamlScalarNode(key)] = current;
         var writer = new StringWriter(); new YamlStream(new YamlDocument(doc)).Save(writer, false);
         changes.Add(new(custom, before, writer.ToString()));

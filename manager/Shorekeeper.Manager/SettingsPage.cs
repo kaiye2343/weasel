@@ -39,6 +39,10 @@ public sealed class SettingsPage : UserControl, ISettingsPage
     readonly string? scope;
     readonly List<(SettingValue Value, Func<string> Get)> editors = [];
     DisplaySettingsPanel? displayPanel;
+    LongSentenceOptimization? longSentenceOpt;
+    LongSentenceStatus? longSentenceInitial;
+    CheckBox? longSentenceToggle;
+    NumberStepper? longSentenceMaxLen;
 
     public SettingsPage(ManagerContext context, string module)
     {
@@ -166,6 +170,11 @@ public sealed class SettingsPage : UserControl, ISettingsPage
                 metadata: meta));
         }
 
+        if (module == "general")
+        {
+            BuildLongSentenceSection(panel);
+        }
+
         if (module == "display")
         {
             displayPanel = new DisplaySettingsPanel(context);
@@ -174,7 +183,9 @@ public sealed class SettingsPage : UserControl, ISettingsPage
 
         if (module == "dictionary")
         {
-            panel.Children.Add(Elements.SectionHeader("模型与静态词库维护", "导入语法模型、生成官方用户词典快照或合并 TSV 到静态词库。"));
+            panel.Children.Add(Elements.SectionHeader(
+                "模型与静态词库维护",
+                "管理 .gram 语法模型、官方学习快照及合并本地 TSV 到静态词库；萌娘百科、游戏／动漫等在线扩展词包请前往左侧“扩展词库与订阅”下载并挂载到方案。"));
 
             string modelsSummary = string.Join("、", settings.Models().DefaultIfEmpty("尚未导入 .gram 模型"));
             var importModelBtn = Elements.Button("导入 .gram 模型", async () =>
@@ -241,7 +252,101 @@ public sealed class SettingsPage : UserControl, ISettingsPage
         Content = Elements.Scroll(panel);
     }
 
-    public bool HasUnsavedInputEdits => editors.Any(e => e.Get() != e.Value.Value);
+    void BuildLongSentenceSection(StackPanel panel)
+    {
+        longSentenceOpt = new LongSentenceOptimization(context.Root);
+        longSentenceInitial = longSentenceOpt.Inspect();
+
+        panel.Children.Add(Elements.SectionHeader(
+            "长句输入流畅度优化（全局）",
+            "把短词简拼与长句全拼分流：短码保留单字母简拼（如 zg、nh、srf），长句避开单字母组合爆炸并消除 user_dict_set 重复查库。完整保留模糊音、容错与语法模型。"));
+
+        var eligible = longSentenceInitial.Schemas.Where(s => s.Eligible).ToList();
+        var optimized = longSentenceInitial.Schemas.Where(s => s.Optimized).ToList();
+        var skipped = longSentenceInitial.Schemas.Where(s => !s.Eligible && !s.Optimized).ToList();
+
+        string coverageMeta;
+        if (optimized.Count > 0)
+            coverageMeta = "已生效方案：" + string.Join("、", optimized.Select(s => s.SchemaId))
+                + (skipped.Count > 0 ? "  ·  已跳过：" + string.Join("、", skipped.Select(s => s.SchemaId)) : "");
+        else if (eligible.Count > 0)
+            coverageMeta = "可优化全拼方案：" + string.Join("、", eligible.Select(s => s.SchemaId))
+                + (skipped.Count > 0 ? "  ·  自动跳过：" + string.Join("、", skipped.Select(s => s.SchemaId)) : "");
+        else
+            coverageMeta = "当前未检测到可优化的已启用万象全拼方案（双拼与非万象方案会自动跳过）。";
+
+        longSentenceToggle = Elements.Toggle(longSentenceInitial.Enabled, _ =>
+        {
+            if (longSentenceMaxLen != null)
+                longSentenceMaxLen.IsEnabled = longSentenceToggle?.IsChecked == true;
+            context.MarkChanged();
+        });
+        longSentenceToggle.IsEnabled = longSentenceInitial.Enabled || eligible.Count > 0;
+
+        panel.Children.Add(new SettingRow(
+            title: "长句输入防卡顿（短码简拼分流）",
+            subtitle: "全局作用于所有已启用的万象全拼方案；修改后请点击底部“保存设置”再“部署应用”，关闭即可一键还原。",
+            control: longSentenceToggle,
+            icon: "\uE945",
+            metadata: coverageMeta));
+
+        longSentenceMaxLen = new NumberStepper(
+            LongSentenceOptimization.MinMaxLen,
+            LongSentenceOptimization.MaxMaxLen,
+            longSentenceInitial.MaxLen);
+        longSentenceMaxLen.IsEnabled = longSentenceToggle.IsChecked == true;
+        longSentenceMaxLen.ValueChanged += context.MarkChanged;
+
+        panel.Children.Add(new SettingRow(
+            title: "短码简拼长度上限（字母数）",
+            subtitle: $"编码长度 ≤ 该值时走简拼车道（覆盖常见 2—5 字简拼与简全混拼），超过后走长句高速车道。范围 {LongSentenceOptimization.MinMaxLen}—{LongSentenceOptimization.MaxMaxLen}，默认 {LongSentenceOptimization.DefaultMaxLen}。",
+            control: longSentenceMaxLen,
+            icon: "\uE8FD"));
+
+        var detailExpander = new SettingExpander(
+            title: "各方案覆盖范围明细",
+            subtitle: $"共检测到 {longSentenceInitial.Schemas.Count} 个已启用方案，其中 {eligible.Count} 个支持全拼长句分流。",
+            icon: "\uE946",
+            headerAccessory: Elements.Badge(
+                longSentenceInitial.Enabled ? $"已启用 · ≤{longSentenceInitial.MaxLen} 字母" : (eligible.Count > 0 ? $"{eligible.Count} 个可优化" : "暂无可优化方案"),
+                longSentenceInitial.Enabled ? BadgeTone.Success : (eligible.Count > 0 ? BadgeTone.Accent : BadgeTone.Neutral)),
+            initiallyExpanded: false);
+
+        if (longSentenceInitial.Schemas.Count == 0)
+        {
+            detailExpander.BodyPanel.Children.Add(Elements.Text("尚未启用任何输入方案。", 12, muted: true));
+        }
+        else
+        {
+            foreach (var item in longSentenceInitial.Schemas)
+            {
+                BadgeTone tone = item.Optimized
+                    ? BadgeTone.Success
+                    : (item.Eligible ? BadgeTone.Accent : BadgeTone.Neutral);
+                string badgeText = item.Optimized ? "已优化" : (item.Eligible ? "可优化" : "自动跳过");
+                detailExpander.BodyPanel.Children.Add(new SettingRow(
+                    title: item.DisplayName,
+                    subtitle: item.Reason,
+                    control: Elements.Badge(badgeText, tone),
+                    icon: item.Optimized ? "\uE73E" : "\uE8FD"));
+            }
+        }
+        panel.Children.Add(detailExpander);
+    }
+
+    bool HasUnsavedLongSentenceEdits
+    {
+        get
+        {
+            if (longSentenceInitial == null || longSentenceToggle == null || longSentenceMaxLen == null) return false;
+            bool wantEnabled = longSentenceToggle.IsChecked == true;
+            if (wantEnabled != longSentenceInitial.Enabled) return true;
+            if (!wantEnabled) return false;
+            return !int.TryParse(longSentenceMaxLen.Text.Trim(), out int parsed) || parsed != longSentenceInitial.MaxLen;
+        }
+    }
+
+    public bool HasUnsavedInputEdits => editors.Any(e => e.Get() != e.Value.Value) || HasUnsavedLongSentenceEdits;
     public bool HasUnsavedDisplayEdits => displayPanel?.IsDirty == true;
     public bool IsDirty => HasUnsavedInputEdits || HasUnsavedDisplayEdits;
 
@@ -249,7 +354,30 @@ public sealed class SettingsPage : UserControl, ISettingsPage
     {
         if (HasUnsavedDisplayEdits)
             throw new InvalidOperationException("请先使用下方“保存并刷新候选显示”按钮保存外观显示偏好；显示偏好不参与 Rime 部署。");
-        return settings.Preview(scope, editors.Where(e => e.Get() != e.Value.Value).Select(e => (e.Value.Definition, e.Get())));
+        var changes = new List<ConfigChange>();
+        var standardEdits = editors.Where(e => e.Get() != e.Value.Value).Select(e => (e.Value.Definition, e.Get())).ToList();
+        if (standardEdits.Count > 0)
+            changes.AddRange(settings.Preview(scope, standardEdits).Changes);
+
+        if (HasUnsavedLongSentenceEdits && longSentenceOpt != null && longSentenceToggle != null && longSentenceMaxLen != null)
+        {
+            bool wantEnabled = longSentenceToggle.IsChecked == true;
+            int wantMaxLen = LongSentenceOptimization.DefaultMaxLen;
+            if (wantEnabled)
+            {
+                if (!int.TryParse(longSentenceMaxLen.Text.Trim(), out wantMaxLen) ||
+                    wantMaxLen is < LongSentenceOptimization.MinMaxLen or > LongSentenceOptimization.MaxMaxLen)
+                    throw new InvalidDataException($"短码简拼长度上限须为 {LongSentenceOptimization.MinMaxLen}—{LongSentenceOptimization.MaxMaxLen} 之间的整数。");
+            }
+            var optPlan = longSentenceOpt.Preview(wantEnabled, wantMaxLen);
+            foreach (var change in optPlan.Changes)
+            {
+                if (changes.Any(c => string.Equals(c.Path, change.Path, StringComparison.OrdinalIgnoreCase)))
+                    throw new InvalidOperationException("长句优化与当前常规设置修改了同一文件，请分开保存：" + Path.GetFileName(change.Path));
+                changes.Add(change);
+            }
+        }
+        return new ConfigurationPlan(changes);
     }
 
     public void Saved() { }

@@ -24,14 +24,14 @@ public static class SettingsModules
 
     public static IReadOnlyList<SettingsModule> All { get; } = new[]
     {
-        new SettingsModule("general", "通用输入", "管理中英文切换、Caps Lock 与方案切换快捷键。", "输入与方案", "\uE765", true, "Shift Caps Lock 中英文 切换 快捷键 热键 switcher"),
+        new SettingsModule("general", "通用输入", "管理中英文切换、Caps Lock、方案切换快捷键与长句防卡顿优化。", "输入与方案", "\uE765", true, "Shift Caps Lock 中英文 切换 快捷键 热键 switcher 长句 卡顿 流畅 简拼 分流"),
         new SettingsModule("schemas", "输入方案", "选择启用的方案，调整切换顺序并查看依赖。", "输入与方案", "\uE8FD", false, "方案 启用 排序 依赖 schema_list"),
         new SettingsModule("wanxiang", "万象输入", "兼容万象现有能力；全双拼、模糊音、长词注音与场景快捷短语。", "输入与方案", "\uE87A", true, "万象 全拼 双拼 自然码 小鹤 微软 搜狗 模糊音 纠错 上下文 快捷短语 长词注音 Lua"),
         new SettingsModule("keys", "按键与标点", "为全局或指定方案设置按键绑定和全半角标点。", "输入与方案", "\uE92E", true, "按键 绑定 标点 全角 半角 YAML key_binder punctuator"),
         new SettingsModule("display", "候选窗与显示", "管理每页候选数、横竖排、注音位置、字号、显示密度与位置避让。", "外观与候选", "\uE7F4", true, "候选 候选数 横排 竖排 注音 拼音 字号 字体 密度 紧凑 标准 位置 偏移 间距 避让 DPI display.json"),
         new SettingsModule("skins", "皮肤与外观", "独立导入、预览与启用皮肤包，不修改输入方案。", "外观与候选", "\uE771", false, "皮肤 外观 变体 导入 导出 设计器 rimeskin"),
         new SettingsModule("dictionary", "词库与模型", "导入自定义词库，管理官方快照与语法模型。", "词库与同步", "\uE8F1", true, "词库 TSV 静态词库 语法 模型 gram 快照"),
-        new SettingsModule("subscriptions", "扩展词库与订阅", "按需下载游戏、动漫等扩展词库，按方案启用并管理更新与回退。", "词库与同步", "\uE896", true, "扩展词库 订阅 下载 游戏 动漫 更新 回退 moetype"),
+        new SettingsModule("subscriptions", "扩展词库与订阅", "按需下载萌娘百科、游戏与动漫等扩展词库，挂载到具体方案并管理更新与回退。", "词库与同步", "\uE896", true, "扩展词库 订阅 下载 游戏 动漫 萌娘 百科 词包 挂载 更新 回退 moetype"),
         new SettingsModule("scenes", "独立场景", "工作与日常共用基础词库，分别保存学习数据与场景短语。", "词库与同步", "\uE8F4", false, "场景 工作 日常 独立学习 work daily 快照"),
         new SettingsModule("sync", "WebDAV 同步", "按需传输官方快照，再交由 Rime 合并。", "词库与同步", "\uE895", false, "同步 WebDAV 坚果云 跨设备 快照 凭据"),
         new SettingsModule("backup", "备份与恢复", "审阅配置修改历史，恢复保存前的配置。", "系统与维护", "\uE81C", false, "备份 恢复 历史 修改记录 回退"),

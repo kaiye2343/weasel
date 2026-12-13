@@ -26,7 +26,20 @@ public sealed class DictionarySubscriptionPage : UserControl
         var panel = new StackPanel();
         panel.Children.Add(Elements.SectionHeader(
             "扩展词库按需下载与方案挂载",
-            "仅在点击下载或更新时发起 HTTPS 请求，绝不上传任何输入内容。下载后请在顶部选择具体方案启用，再点击底部“部署应用”。"));
+            "三步生效：① 下方下载词库（仅保存到本地缓存） → ② 在词库卡片上点“启用到具体方案” → ③ 点底部“部署应用”。仅下载时发起 HTTPS 请求，不上传任何输入内容。"));
+
+        var guideExpander = new SettingExpander(
+            title: "词库使用说明（如何开启萌娘百科 / 与“词库与模型”的区别）",
+            subtitle: "展开查看：带声调与无声调如何选、扩展词包挂载到哪儿、以及与静态词库的区别。",
+            icon: "\uE946",
+            initiallyExpanded: false);
+        guideExpander.BodyPanel.Children.Add(Elements.Text(
+            "1. 本页 vs“词库与模型”：本页管理萌娘百科、游戏与动漫等在线扩展词包（通过 translator/packs 挂载到各方案，支持一键启用/停用与版本回退）；“词库与模型”管理 .gram 语法模型及把本地 TSV 词条合并进静态词库。\n" +
+            "2. 万象方案请选“萌娘百科 · 带声调”（moe），普通无声调拼音方案请选“萌娘百科 · 无声调”（moe_plain）；如有极少数生僻音节不兼容，点击启用时会弹窗询问是否跳过这些词条。\n" +
+            "3. 挂载生效步骤：直接在下方已下载词库卡片上点“启用到 wanxiang_daily / wanxiang_work”（也可先在顶部切换方案），预览确认保存后，点击窗口底部“部署应用”即可在打字时生效。",
+            12.5,
+            muted: true));
+        panel.Children.Add(guideExpander);
 
         bool hasExisting = library.List().Count > 0;
         var addExpander = new SettingExpander(
@@ -106,8 +119,8 @@ public sealed class DictionarySubscriptionPage : UserControl
         panel.Children.Add(addExpander);
 
         string scopeDesc = schema == null
-            ? "当前作用范围：全局默认（请在顶部选择具体方案后再点击“启用到当前方案”）"
-            : $"当前挂载目标方案：{schema}（工作／日常场景独立挂载，通过 translator/packs/+ 注入，不污染基础词库）";
+            ? "当前作用范围：全局默认（可直接在下方词库卡片上按方案一键启用或停用，无需切换顶部范围）"
+            : $"当前挂载目标方案：{schema}（工作／日常场景独立挂载，通过 translator/packs 注入，不污染基础词库）";
         panel.Children.Add(Elements.SectionHeader("已下载的扩展词库", scopeDesc));
         panel.Children.Add(installed);
 
@@ -147,6 +160,34 @@ public sealed class DictionarySubscriptionPage : UserControl
         context.Report("词库操作已保存；如更改了已启用词库或挂载状态，请点击底部“部署应用”。备份：" + backup);
     }
 
+    async Task ToggleOnSchema(DictionarySubscription subscription, string targetSchema, bool currentlyEnabled)
+    {
+        context.Report($"正在检查词库与 {targetSchema} 的编码兼容性与方案补丁…");
+        if (!currentlyEnabled)
+        {
+            var report = await Task.Run(() => library.AnalyzeCompatibility(subscription.Id, targetSchema));
+            if (!report.IsFullyCompatible && report.CanSkipIncompatible)
+            {
+                string samples = string.Join("\n", report.Samples.Take(5).Select(s => $"· {s.Word}（{s.Code}；缺失：{string.Join("、", s.MissingSyllables)}）"));
+                var choice = MessageBox.Show(
+                    $"检测到 {report.IncompatibleEntries:N0} / {report.TotalEntries:N0} 条词条包含方案 {targetSchema} 字表未收录的 {report.MissingSyllables.Count} 种音节（兼容词条 {report.CompatibleEntries:N0} 条）。\n\n示例：\n{samples}\n\n是否跳过这 {report.IncompatibleEntries:N0} 条不兼容词条并进入 Diff 预览？（原始下载缓存保持不变，不会自动猜测读音。）",
+                    "词库编码兼容性审阅",
+                    MessageBoxButton.YesNo,
+                    MessageBoxImage.Question);
+                if (choice != MessageBoxResult.Yes)
+                {
+                    context.Report("已取消启用，原词库与方案配置保持不变。");
+                    return;
+                }
+                var filteredPlan = await Task.Run(() => library.PreviewEnable(subscription.Id, targetSchema, true, allowSkipIncompatible: true));
+                await Save(filteredPlan, $"备份并保存挂载到 {targetSchema}（已跳过 {report.IncompatibleEntries:N0} 条不兼容词条，稍后部署）");
+                return;
+            }
+        }
+        var plan = await Task.Run(() => library.PreviewEnable(subscription.Id, targetSchema, !currentlyEnabled));
+        await Save(plan, currentlyEnabled ? $"备份并保存从 {targetSchema} 停用（稍后部署）" : $"备份并保存挂载到 {targetSchema}（稍后部署）");
+    }
+
     void Reload()
     {
         installed.Children.Clear();
@@ -159,6 +200,19 @@ public sealed class DictionarySubscriptionPage : UserControl
                 control: Elements.Badge("空列表", BadgeTone.Neutral),
                 icon: "\uE896"));
             return;
+        }
+
+        IReadOnlyList<SchemaInfo> enabledTargetSchemas = [];
+        if (schema == null)
+        {
+            try
+            {
+                enabledTargetSchemas = new RimeSettings(context.Root)
+                    .Schemas()
+                    .Where(s => s.Enabled && !LongSentenceOptimization.IsHelperSchema(s.Id))
+                    .ToList();
+            }
+            catch { }
         }
 
         foreach (var subscription in subscriptions)
@@ -193,35 +247,37 @@ public sealed class DictionarySubscriptionPage : UserControl
                 muted: true));
 
             var actions = new WrapPanel { Margin = new(0, 2, 0, 8) };
-            var toggle = Elements.Button(enabledOnCurrent ? "从当前方案停用" : "启用到当前方案", async () => await context.Run(this, async () =>
+            if (schema != null)
             {
-                context.Report("正在检查词库编码兼容性与方案补丁…");
-                if (!enabledOnCurrent)
+                string target = schema;
+                var toggle = Elements.Button(
+                    enabledOnCurrent ? $"从 {target} 停用" : $"启用到 {target}",
+                    async () => await context.Run(this, () => ToggleOnSchema(subscription, target, enabledOnCurrent)),
+                    accent: !enabledOnCurrent,
+                    icon: enabledOnCurrent ? "\uE711" : "\uE73E");
+                actions.Children.Add(toggle);
+            }
+            else if (enabledTargetSchemas.Count > 0)
+            {
+                foreach (var targetInfo in enabledTargetSchemas)
                 {
-                    var report = await Task.Run(() => library.AnalyzeCompatibility(subscription.Id, schema!));
-                    if (!report.IsFullyCompatible && report.CanSkipIncompatible)
-                    {
-                        string samples = string.Join("\n", report.Samples.Take(5).Select(s => $"· {s.Word}（{s.Code}；缺失：{string.Join("、", s.MissingSyllables)}）"));
-                        var choice = MessageBox.Show(
-                            $"检测到 {report.IncompatibleEntries:N0} / {report.TotalEntries:N0} 条词条包含当前方案字表未收录的 {report.MissingSyllables.Count} 种音节（兼容词条 {report.CompatibleEntries:N0} 条）。\n\n示例：\n{samples}\n\n是否跳过这 {report.IncompatibleEntries:N0} 条不兼容词条并进入 Diff 预览？（原始下载缓存保持不变，不会自动猜测读音。）",
-                            "词库编码兼容性审阅",
-                            MessageBoxButton.YesNo,
-                            MessageBoxImage.Question);
-                        if (choice != MessageBoxResult.Yes)
-                        {
-                            context.Report("已取消启用，原词库与方案配置保持不变。");
-                            return;
-                        }
-                        var filteredPlan = await Task.Run(() => library.PreviewEnable(subscription.Id, schema!, true, allowSkipIncompatible: true));
-                        await Save(filteredPlan, $"备份并保存挂载修改（已跳过 {report.IncompatibleEntries:N0} 条不兼容词条，稍后部署）");
-                        return;
-                    }
+                    string target = targetInfo.Id;
+                    bool isMounted = library.IsEnabled(subscription.Id, target);
+                    string label = string.IsNullOrWhiteSpace(targetInfo.Name) ? target : targetInfo.Name;
+                    var btn = Elements.Button(
+                        isMounted ? $"停用 · {label}" : $"启用到 · {label}",
+                        async () => await context.Run(this, () => ToggleOnSchema(subscription, target, isMounted)),
+                        accent: !isMounted,
+                        icon: isMounted ? "\uE711" : "\uE73E");
+                    actions.Children.Add(btn);
                 }
-                var plan = await Task.Run(() => library.PreviewEnable(subscription.Id, schema!, !enabledOnCurrent));
-                await Save(plan, "备份并保存挂载修改（稍后部署）");
-            }), accent: !enabledOnCurrent && schema != null, icon: enabledOnCurrent ? "\uE711" : "\uE73E");
-            toggle.IsEnabled = schema != null;
-            actions.Children.Add(toggle);
+            }
+            else
+            {
+                var disabledToggle = Elements.Button("请先在“输入方案”启用目标方案", () => { }, icon: "\uE73E");
+                disabledToggle.IsEnabled = false;
+                actions.Children.Add(disabledToggle);
+            }
 
             var update = Elements.Button("检查更新", async () => await context.Run(this, () => Download(subscription.Id, subscription.Name, subscription.Url)), icon: "\uE72C");
             update.IsEnabled = subscription.Url.Length != 0;

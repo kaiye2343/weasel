@@ -130,7 +130,9 @@ public sealed class RimeProfiles
         var switches = Switches(schema);
         result.Simplified = ValueText($"switches/@{FindSwitch(switches, "s2s")}/reset") is not ("1" or "2" or "3");
         result.ContextReorder = ValueText($"switches/@{FindSwitch(switches, "context_reorder")}/reset") != "0";
-        if (Value("speller/algebra/__patch") is YamlSequenceNode modes && modes.Children.OfType<YamlScalarNode>().FirstOrDefault(n => n.Value?.StartsWith("wanxiang_algebra:/base/") == true) is { } first)
+        if (Value("speller/algebra/__patch") is YamlSequenceNode modes && modes.Children.OfType<YamlScalarNode>().FirstOrDefault(n =>
+            n.Value?.StartsWith("wanxiang_algebra:/base/", StringComparison.Ordinal) == true ||
+            n.Value?.StartsWith("shorekeeper_fast_algebra:/base/", StringComparison.Ordinal) == true) is { } first)
             result.PinyinMode = first.Value?.Split('/').Last() ?? "全拼";
         if (RimeSettings.ReadNode(patch, "speller/algebra/+") is YamlSequenceNode rules)
         {
@@ -155,7 +157,7 @@ public sealed class RimeProfiles
         return result;
     }
     public string Apply(string id, InputSettings settings)
-        => WriteBatchBackedUp(PreviewScheme("wanxiang_" + id, settings).ToDictionary(c => c.Path, c => c.After!));
+        => WriteChangesBackedUp(PreviewScheme("wanxiang_" + id, settings).ToDictionary(c => c.Path, c => c.After));
     public IReadOnlyList<ConfigChange> PreviewScheme(string schemaId, InputSettings settings)
     {
         bool scene = schemaId.StartsWith("wanxiang_");
@@ -211,31 +213,52 @@ public sealed class RimeProfiles
             RimeSettings.SetPatchValue(patch, $"switches/@{FindSwitch(switches, "context_reorder")}/reset", new YamlScalarNode(settings.ContextReorder ? "1" : "0"));
         if (previous.EnableCorrection != settings.EnableCorrection)
             RimeSettings.SetPatchValue(patch, "translator/enable_correction", new YamlScalarNode(settings.EnableCorrection ? "true" : "false"));
+        bool isOptimized = LongSentenceOptimization.IsSchemaOptimized(patch);
+        var changes = new List<ConfigChange>();
+
         // Preserve rules not owned by this module, including earlier fuzzy spellings and nested speller/algebra/+ nodes.
         var known = Fuzzy.Values.SelectMany(v => v).Concat(new[] { "derive/^z/zh/", "derive/^c/ch/", "derive/^s/sh/" }).ToHashSet();
         var rules = RimeSettings.ReadNode(patch, "speller/algebra/+") is YamlSequenceNode oldRules
             ? oldRules.Children.OfType<YamlScalarNode>().Where(n => !known.Contains(n.Value ?? "")).Select(n => new YamlScalarNode(n.Value)).ToList() : [];
         rules.AddRange(settings.FuzzyGroups.Distinct().SelectMany(n => Fuzzy[n]).Select(s => new YamlScalarNode(s)));
-        if (!previous.FuzzyGroups.ToHashSet().SetEquals(settings.FuzzyGroups))
+        bool fuzzyChanged = !previous.FuzzyGroups.ToHashSet().SetEquals(settings.FuzzyGroups);
+        if (fuzzyChanged)
             RimeSettings.SetPatchValue(patch, "speller/algebra/+", new YamlSequenceNode(rules));
         if (previous.PinyinMode != settings.PinyinMode)
         {
+            if (isOptimized && settings.PinyinMode != "全拼")
+            {
+                LongSentenceOptimization.StripOptimizationFromPatch(patch, schemaId);
+                string companionPath = SkinStore.ResolveAsset(Root, LongSentenceOptimization.CompanionSchemaRelativePath(schemaId));
+                if (File.Exists(companionPath))
+                    changes.Add(new(companionPath, File.ReadAllText(companionPath), null));
+                isOptimized = false;
+            }
             var refs = RimeSettings.ReadNode(patch, "speller/algebra/__patch") is YamlSequenceNode oldRefs ? oldRefs.Children.ToList() : new List<YamlNode>();
-            int index = refs.FindIndex(n => n is YamlScalarNode scalar && scalar.Value?.StartsWith("wanxiang_algebra:/base/") == true);
+            int index = refs.FindIndex(n => n is YamlScalarNode scalar && (
+                scalar.Value?.StartsWith("wanxiang_algebra:/base/", StringComparison.Ordinal) == true ||
+                scalar.Value?.StartsWith("shorekeeper_fast_algebra:/base/", StringComparison.Ordinal) == true));
             var reference = new YamlScalarNode("wanxiang_algebra:/base/" + settings.PinyinMode);
             if (index < 0) refs.Insert(0, reference); else refs[index] = reference;
-            RimeSettings.SetPatchValue(patch, "speller/algebra/__patch", new YamlSequenceNode(refs));
+            RimeSettings.RemoveNested(patch, "speller/algebra/__patch");
+            patch.Children[new YamlScalarNode("speller/algebra")] = new YamlMappingNode { { "__patch", new YamlSequenceNode(refs) } };
         }
-        var changes = new List<ConfigChange>();
+        else if (isOptimized && fuzzyChanged)
+        {
+            var companionChange = LongSentenceOptimization.BuildCompanionChangeForSchema(Root, schemaId, patch, new RimeSettings(Root).EffectiveSchema(schemaId));
+            if (companionChange.Before != companionChange.After)
+                changes.Add(companionChange);
+        }
         if (scene && shortcutsChanged)
         {
-            RimeSettings.SetPatchValue(patch, "translator/prism", new YamlScalarNode("wanxiang_" + id));
+            if (!isOptimized)
+                RimeSettings.SetPatchValue(patch, "translator/prism", new YamlScalarNode("wanxiang_" + id));
             RimeSettings.SetPatchValue(patch, "custom_phrase/dictionary", new YamlScalarNode("shortcuts_" + id));
             RimeSettings.SetPatchValue(patch, "custom_phrase/prism", new YamlScalarNode("shortcuts_" + id));
             string phrases = Path.Combine(Root, $"shortcuts_{id}.dict.yaml");
             changes.Add(new(phrases, File.Exists(phrases) ? File.ReadAllText(phrases) : "", ShortcutDictionary(id, effectiveShortcuts)));
         }
-        if (changes.Count > 0 || previous.AnnotationLength != settings.AnnotationLength || previous.Simplified != settings.Simplified || previous.ContextReorder != settings.ContextReorder || previous.EnableCorrection != settings.EnableCorrection || previous.PinyinMode != settings.PinyinMode || !previous.FuzzyGroups.ToHashSet().SetEquals(settings.FuzzyGroups))
+        if (changes.Count > 0 || previous.AnnotationLength != settings.AnnotationLength || previous.Simplified != settings.Simplified || previous.ContextReorder != settings.ContextReorder || previous.EnableCorrection != settings.EnableCorrection || previous.PinyinMode != settings.PinyinMode || fuzzyChanged)
             changes.Add(new(file, File.Exists(file) ? File.ReadAllText(file) : "", Serialize(document)));
         return changes;
     }

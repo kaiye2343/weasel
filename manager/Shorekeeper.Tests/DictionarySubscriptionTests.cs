@@ -169,6 +169,33 @@ static class DictionarySubscriptionTests
               "updating filtered subscription recalculates skipped entries and InstalledHash");
         library.PreviewRollback("partial", partialMetaHashV1).Save(root);
         check(File.ReadAllText(partialInstalledPath) == partialInstalledV1, "rolling back filtered subscription restores exact v1 filtered dictionary");
+
+        // Flat translator/packs list (format created by RimeProfiles.PreviewCreate) + short_abbrev/packs sync.
+        File.WriteAllText(Path.Combine(root, "wanxiang_scene.schema.yaml"), schema);
+        string sceneCustom = Path.Combine(root, "wanxiang_scene.custom.yaml");
+        File.WriteAllText(sceneCustom, "patch:\n  \"translator/packs\": [daily, ms_legacy]\n  \"short_abbrev\":\n    dictionary: wanxiang\n    packs: [daily, ms_legacy]\n  unrelated: keep-scene\n");
+        var flatSub = library.PreviewImport("flatmoe", "萌娘带声调测试", "", Dictionary("守岸人\tshǒu àn rén\t100\n"));
+        flatSub.Save(root);
+        library.PreviewEnable("flatmoe", "wanxiang_scene", true).Save(root);
+        check(library.IsEnabled("flatmoe", "wanxiang_scene"), "flat translator/packs enables subscription and reports IsEnabled");
+        string sceneAfterEnable = File.ReadAllText(sceneCustom);
+        check(sceneAfterEnable.Contains("daily") && sceneAfterEnable.Contains("ms_legacy") && sceneAfterEnable.Contains("sub_flatmoe") && sceneAfterEnable.Contains("unrelated: keep-scene"),
+              "flat translator/packs preserves existing packs and unrelated patches");
+        check(library.EnabledSchemas("flatmoe").SequenceEqual(new[] { "wanxiang_scene" }), "EnabledSchemas detects flat translator/packs");
+        reject(() => library.PreviewRemove("flatmoe"), "enabled flat-packs subscription blocks removal");
+        library.PreviewEnable("flatmoe", "wanxiang_scene", false).Save(root);
+        string sceneAfterDisable = File.ReadAllText(sceneCustom);
+        check(!library.IsEnabled("flatmoe", "wanxiang_scene") && sceneAfterDisable.Contains("daily") && sceneAfterDisable.Contains("ms_legacy") && !sceneAfterDisable.Contains("sub_flatmoe"),
+              "disabling flat translator/packs removes subscription from both translator/packs and short_abbrev/packs while keeping existing packs");
+        library.PreviewRemove("flatmoe").Save(root);
+        check(library.List().All(s => s.Id != "flatmoe"), "flat-packs subscription removes cleanly after disable");
+
+        // Dual-key packs conflict (both translator/packs and translator/packs/+) remains rejected.
+        File.WriteAllText(Path.Combine(root, "dualpacks.schema.yaml"), schema);
+        File.WriteAllText(Path.Combine(root, "dualpacks.custom.yaml"), "patch:\n  \"translator/packs\": [daily]\n  \"translator/packs/+\": [extra]\n");
+        var dualSub = library.PreviewImport("dualtest", "双键测试", "", Dictionary("守岸人\tshǒu àn rén\t100\n"));
+        dualSub.Save(root);
+        reject(() => library.PreviewEnable("dualtest", "dualpacks", true), "reject conflicting translator/packs and translator/packs/+ keys");
     }
     static async Task RejectAsync(Func<Task> action, Action<bool, string> check, string name)
     {
