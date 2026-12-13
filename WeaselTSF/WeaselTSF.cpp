@@ -120,6 +120,10 @@ STDMETHODIMP WeaselTSF::Deactivate() {
   _pEditSessionContext = nullptr;
   _hasPendingUI = false;
   _pendingUIContext.reset();
+  _hasLastInlinePreedit = false;
+  _lastInlinePreedit.clear();
+  _lastInlineCursor = -1;
+  _hasLastSentInputPos = false;
 
   _pThreadMgr = NULL;
 
@@ -244,6 +248,7 @@ STDMETHODIMP WeaselTSF::OnActivated(REFCLSID clsid,
 }
 
 void WeaselTSF::_Reconnect() {
+  _hasLastSentInputPos = false;
   m_client.Disconnect();
   m_client.Connect(NULL);
   m_client.StartSession();
@@ -255,54 +260,64 @@ void WeaselTSF::_Reconnect() {
 }
 
 bool WeaselTSF::_EnsureServerConnected() {
-  if (!m_client.Echo()) {
-    _Reconnect();
-    _reconnectRetry++;
-    if (_reconnectRetry >= 6) {
-      HANDLE hMutex = CreateMutexW(NULL, FALSE, L"WeaselDeployerExclusiveMutex");
-      const DWORD mutexErr = GetLastError();
-      const auto count_server_process = []() -> int {
-        int count = 0;
-        HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
-        if (snap == INVALID_HANDLE_VALUE)
-          return 0;
-        PROCESSENTRY32W pe = {};
-        pe.dwSize = sizeof(pe);
-        if (Process32FirstW(snap, &pe)) {
-          do {
-            if (_wcsicmp(pe.szExeFile, L"WeaselServer.exe") == 0)
-              count++;
-          } while (Process32NextW(snap, &pe));
-        }
-        CloseHandle(snap);
-        return count;
-      };
-      if (!m_client.Echo() && mutexErr != ERROR_ALREADY_EXISTS &&
-          !count_server_process()) {
-        const std::wstring dir = _GetRootDir();
-        if (!dir.empty()) {
-          const std::wstring exe = dir + L"\\WeaselServer.exe";
-          std::wstring cmd = L"\"" + exe + L"\"";
-          STARTUPINFOW si = {};
-          si.cb = sizeof(si);
-          PROCESS_INFORMATION pi = {};
-          if (CreateProcessW(exe.c_str(), cmd.data(), NULL, NULL, FALSE,
-                             CREATE_NO_WINDOW, NULL, dir.c_str(), &si, &pi)) {
-            if (pi.hThread)
-              CloseHandle(pi.hThread);
-            if (pi.hProcess)
-              CloseHandle(pi.hProcess);
-          }
-        }
-      }
-      if (hMutex) {
-        CloseHandle(hMutex);
-      }
-      _reconnectRetry = 0;
-    }
-    return (m_client.Echo() != 0);
-  } else {
-    _reconnectRetry = 0;
+  if (m_client.Echo()) {
     return true;
   }
+  _Reconnect();
+  if (m_client.Echo()) {
+    return true;
+  }
+  const ULONGLONG nowTick = GetTickCount64();
+  if (_lastServerLaunchTick != 0 && nowTick - _lastServerLaunchTick < 3000) {
+    return false;
+  }
+  _lastServerLaunchTick = nowTick;
+  HANDLE hMutex = CreateMutexW(NULL, FALSE, L"WeaselDeployerExclusiveMutex");
+  const DWORD mutexErr = GetLastError();
+  const auto count_server_process = []() -> int {
+    DWORD currentSession = 0;
+    const bool hasSession =
+        ProcessIdToSessionId(GetCurrentProcessId(), &currentSession) != FALSE;
+    int count = 0;
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snap == INVALID_HANDLE_VALUE)
+      return 0;
+    PROCESSENTRY32W pe = {};
+    pe.dwSize = sizeof(pe);
+    if (Process32FirstW(snap, &pe)) {
+      do {
+        if (_wcsicmp(pe.szExeFile, L"WeaselServer.exe") == 0) {
+          DWORD pidSession = 0;
+          if (!hasSession ||
+              (ProcessIdToSessionId(pe.th32ProcessID, &pidSession) &&
+               pidSession == currentSession)) {
+            count++;
+          }
+        }
+      } while (Process32NextW(snap, &pe));
+    }
+    CloseHandle(snap);
+    return count;
+  };
+  if (mutexErr != ERROR_ALREADY_EXISTS && !count_server_process()) {
+    const std::wstring dir = _GetRootDir();
+    if (!dir.empty()) {
+      const std::wstring exe = dir + L"\\WeaselServer.exe";
+      std::wstring cmd = L"\"" + exe + L"\"";
+      STARTUPINFOW si = {};
+      si.cb = sizeof(si);
+      PROCESS_INFORMATION pi = {};
+      if (CreateProcessW(exe.c_str(), cmd.data(), NULL, NULL, FALSE,
+                         CREATE_NO_WINDOW, NULL, dir.c_str(), &si, &pi)) {
+        if (pi.hThread)
+          CloseHandle(pi.hThread);
+        if (pi.hProcess)
+          CloseHandle(pi.hProcess);
+      }
+    }
+  }
+  if (hMutex) {
+    CloseHandle(hMutex);
+  }
+  return (m_client.Echo() != 0);
 }

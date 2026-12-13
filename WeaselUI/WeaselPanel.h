@@ -64,6 +64,7 @@ class WeaselPanel
 
   void MoveTo(RECT const& rc);
   void Refresh();
+  bool PaintedInLastRefresh() const { return m_painted_in_last_refresh; }
   void DoPaint(CDCHandle dc);
   bool GetIsReposition() { return m_istorepos; }
   void RedrawWindow();
@@ -111,6 +112,15 @@ class WeaselPanel
   void _UpdateSkinGeometry();
   void _ReleaseSkinImages();
   void _DrawSkinImages(Gdiplus::Graphics& graphics, CPoint origin, bool below);
+  bool _HasSkinImages(bool below) const {
+    for (size_t i = 0; i < m_skin_rects.size() && i < m_skin_bitmaps.size() &&
+                       i < m_skin_config.size();
+         ++i) {
+      if (m_skin_bitmaps[i] && (m_skin_config[i].z < 0) == below)
+        return true;
+    }
+    return false;
+  }
   uint64_t _SkinResourceBytes() const;
   void _DrawAnnotationSeparators(CDCHandle dc);
   void _TraceSkinState(const char* reason);
@@ -197,6 +207,29 @@ class WeaselPanel
   HMONITOR m_hMonitor = NULL;
   bool m_redraw_by_monitor_change = false;
   bool m_in_resize = false;
+  bool m_painted_in_last_refresh = false;
+  struct LayerSurfaceCache {
+    HDC dc = NULL;
+    HBITMAP bitmap = NULL;
+    HGDIOBJ oldBitmap = NULL;
+    void* pixels = nullptr;
+    CSize size = CSize(0, 0);
+    void Reset() {
+      if (dc) {
+        if (oldBitmap)
+          ::SelectObject(dc, oldBitmap);
+        ::DeleteDC(dc);
+      }
+      if (bitmap)
+        ::DeleteObject(bitmap);
+      dc = NULL;
+      bitmap = NULL;
+      oldBitmap = NULL;
+      pixels = nullptr;
+      size = CSize(0, 0);
+    }
+    ~LayerSurfaceCache() { Reset(); }
+  } m_layer_surface;
   struct ShadowTemplateCache {
     std::vector<BYTE> pixels;
     int tplW = 0;

@@ -92,6 +92,7 @@ extern CAppModule _Module;
 
 ServerImpl::ServerImpl()
     : m_shared_state(std::make_shared<ServerSharedState>()),
+      sa(),
       channel(std::make_shared<PipeServer>(GetPipeName(), sa.get_attr())),
       m_pRequestHandler(NULL),
       m_darkMode(IsUserDarkMode()) {
@@ -181,6 +182,9 @@ LRESULT ServerImpl::OnEndSystemSession(UINT uMsg,
                                        WPARAM wParam,
                                        LPARAM lParam,
                                        BOOL& bHandled) {
+  if (wParam == FALSE) {
+    return 0;
+  }
   std::lock_guard<std::mutex> lock(m_shared_state->api_mutex);
   if (m_pRequestHandler) {
     m_pRequestHandler->Finalize();
@@ -290,6 +294,10 @@ int ServerImpl::Run() {
   int nRet = theLoop.Run();
   _Module.RemoveMessageLoop();
   return nRet;
+}
+
+void ServerImpl::Finalize() {
+  _Finailize();
 }
 
 DWORD ServerImpl::OnEcho(WEASEL_IPC_COMMAND uMsg, DWORD wParam, DWORD lParam) {
@@ -616,6 +624,10 @@ Server::~Server() {
 
 int Server::Start() {
   return m_pImpl->Start();
+}
+
+void Server::Finalize() {
+  m_pImpl->Finalize();
 }
 
 int Server::Stop() {

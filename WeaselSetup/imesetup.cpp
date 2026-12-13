@@ -701,6 +701,14 @@ int install(bool hant, bool silent, bool old_ime_support) {
                           IDS_STR_INSTALL_FAILED, MB_ICONERROR | MB_OK);
     return 1;
   }
+  if (is_wow64()) {
+    // Also mirror into the native 64-bit HKLM view so 64-bit hosts/tools
+    // querying Software\Rime\Weasel directly resolve the installation root.
+    SetRegKeyValue(HKEY_LOCAL_MACHINE, WEASEL_REG_KEY, L"WeaselRoot",
+                   rootDir.c_str(), REG_SZ, true);
+    SetRegKeyValue(HKEY_LOCAL_MACHINE, WEASEL_REG_KEY, L"ServerExecutable",
+                   executable.c_str(), REG_SZ, true);
+  }
 
   // 更新用户语言列表（替代 input.dll 的 InstallLayoutOrTip）
   if (retval == 0) {
@@ -767,6 +775,10 @@ int uninstall(bool silent) {
   // 清除注册信息
   RegDeleteKey(HKEY_LOCAL_MACHINE, WEASEL_REG_KEY);
   RegDeleteKey(HKEY_LOCAL_MACHINE, RIME_REG_KEY);
+  if (is_wow64()) {
+    RegDeleteKeyEx(HKEY_LOCAL_MACHINE, WEASEL_REG_KEY, KEY_WOW64_64KEY, 0);
+    RegDeleteKeyEx(HKEY_LOCAL_MACHINE, RIME_REG_KEY, KEY_WOW64_64KEY, 0);
+  }
 
   // delete WER register,
   // "HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Windows\\Windows Error

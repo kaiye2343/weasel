@@ -185,6 +185,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Native lifetime regression failed' }
           ./tools/test-native-profile-contracts.ps1
           if ($LASTEXITCODE -ne 0) { throw 'Native profile contract regression failed' }
+          ./tools/test-native-session-startup.ps1
+          if ($LASTEXITCODE -ne 0) { throw 'Native session/startup contract regression failed' }
           ./tools/test-native-performance-probe.ps1 -Architecture x64
           if ($LASTEXITCODE -ne 0) { throw 'Bounded performance probe regression failed' }
           ./tools/test-symbol-parser.ps1
@@ -203,6 +205,8 @@ jobs:
           pwsh -NoProfile -File tools/test-native-lifetimes.ps1
           if errorlevel 1 exit /b 1
           pwsh -NoProfile -File tools/test-native-profile-contracts.ps1
+          if errorlevel 1 exit /b 1
+          pwsh -NoProfile -File tools/test-native-session-startup.ps1
           if errorlevel 1 exit /b 1
           pwsh -NoProfile -File tools/test-native-performance-probe.ps1 -Architecture Win32
           if errorlevel 1 exit /b 1
@@ -368,6 +372,7 @@ jobs:
             .tools/native-ipc-bounds-*/**
             .tools/native-lifetimes-*/**
             .tools/native-profile-contracts-*/**
+            .tools/native-session-startup-*/**
             .tools/native-performance-probe-*/**
             .tools/native-symbols-*/**
             .tools/symbol-parser-*/**

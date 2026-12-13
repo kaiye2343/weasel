@@ -82,6 +82,7 @@ class ServerImpl : public CWindowImpl<ServerImpl, CWindow, ServerWinTraits> {
   ~ServerImpl();
 
   int Start();
+  void Finalize();
   int Stop();
   int Run();
 
@@ -101,13 +102,13 @@ class ServerImpl : public CWindowImpl<ServerImpl, CWindow, ServerWinTraits> {
   void HandlePipeMessage(HANDLE client_pipe, PipeMessage pipe_msg, _Resp resp);
 
   std::shared_ptr<ServerSharedState> m_shared_state;
+  SecurityAttribute sa;
   std::shared_ptr<PipeServer> channel;
   std::unique_ptr<boost::thread> pipeThread;
   RequestHandler* m_pRequestHandler;  // reference
   std::map<UINT, CommandHandler> m_MenuHandlers;
   std::function<void()> m_trayRefreshCallback;
   HMODULE m_hUser32Module;
-  SecurityAttribute sa;
   BOOL m_darkMode;
 };
 

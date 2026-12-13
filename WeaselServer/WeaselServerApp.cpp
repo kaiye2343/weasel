@@ -39,6 +39,7 @@ int WeaselServerApp::Run() {
   int ret = m_server.Run();
 
   tray_icon.DisableRefresh();
+  m_server.Finalize();
   m_handler->Finalize();
   m_ui.Destroy();
   tray_icon.RemoveIcon();

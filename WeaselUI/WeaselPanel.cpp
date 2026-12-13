@@ -284,6 +284,7 @@ void WeaselPanel::_CreateLayout() {
 
 // 更新界面
 void WeaselPanel::Refresh() {
+  m_painted_in_last_refresh = false;
   const bool styleChanged = m_style != m_ostyle;
   const bool wasHidden = hide_candidates;
   const UINT previousDpi = dpi;
@@ -347,6 +348,7 @@ void WeaselPanel::Refresh() {
       if ((!m_style.skin_images.empty() || !m_skin_config.empty()) && (styleChanged || geometryChanged || previousDpi != dpi || wasHidden != hide_candidates))
         _TraceSkinState(styleChanged ? "style_redraw" : previousDpi != dpi ? "dpi_redraw" : "geometry_or_visibility_redraw");
       RedrawWindow();
+      m_painted_in_last_refresh = true;
     }
   }
 }
@@ -811,20 +813,28 @@ void WeaselPanel::_HighlightText(CDCHandle& dc,
         blurMarginX + abs(offX) + radius + shadowRadiusPx + support + 8;
     const int capY =
         blurMarginY + abs(offY) + radius + shadowRadiusPx + support + 8;
-    const int tplW = capX * 2 + 4;
-    const int tplH = capY * 2 + 4;
-    const bool allow9Slice =
+    const int minTplW = capX * 2 + 4;
+    const int minTplH = capY * 2 + 4;
+    const bool sliceX = (fullW >= minTplW);
+    const bool sliceY = (fullH >= minTplH);
+    const int tplW = sliceX ? minTplW : fullW;
+    const int tplH = sliceY ? minTplH : fullH;
+    const int usedCapX = sliceX ? capX : 0;
+    const int usedCapY = sliceY ? capY : 0;
+    // Support 9-slice (both axes), horizontal 3-slice (single-row horizontal
+    // candidate windows whose height < minTplH), and vertical 3-slice.
+    const bool allowSlice =
         (type == BackType::BACKGROUND) &&
         !GetPropW(m_hWnd, L"Weasel.DisableStaticSkinCache") &&
-        blurMarginX >= 0 && blurMarginY >= 0 && radius >= 0 && fullW >= tplW &&
-        fullH >= tplH && tplW <= 1024 && tplH <= 1024;
-    bool drew9Slice = false;
-    if (allow9Slice) {
+        blurMarginX >= 0 && blurMarginY >= 0 && radius >= 0 && fullW > 0 &&
+        fullH > 0 && (sliceX || sliceY) && tplW <= 1024 && tplH <= 1024;
+    bool drewSlice = false;
+    if (allowSlice) {
       const size_t tplBytes = static_cast<size_t>(tplW) * tplH * 4;
       const bool cacheMatch =
           m_shadow_cache.pixels.size() == tplBytes &&
           m_shadow_cache.tplW == tplW && m_shadow_cache.tplH == tplH &&
-          m_shadow_cache.capX == capX && m_shadow_cache.capY == capY &&
+          m_shadow_cache.capX == usedCapX && m_shadow_cache.capY == usedCapY &&
           m_shadow_cache.dpi == dpi && m_shadow_cache.radius == radius &&
           m_shadow_cache.shadowRadius == shadowRadiusPx &&
           m_shadow_cache.shadowOffsetX == offX &&
@@ -832,6 +842,8 @@ void WeaselPanel::_HighlightText(CDCHandle& dc,
           m_shadow_cache.blurMarginX == blurMarginX &&
           m_shadow_cache.blurMarginY == blurMarginY &&
           m_shadow_cache.shadowColor == shadowColor;
+      const bool renderProbe = GetPropW(m_hWnd, L"Weasel.RenderProbe") != NULL;
+      bool templateReady = cacheMatch;
       if (!cacheMatch &&
           _SkinResourceBytes() - m_shadow_cache.pixels.size() + tplBytes <=
               64ULL * 1024 * 1024) {
@@ -856,8 +868,8 @@ void WeaselPanel::_HighlightText(CDCHandle& dc,
               }
               m_shadow_cache.tplW = tplW;
               m_shadow_cache.tplH = tplH;
-              m_shadow_cache.capX = capX;
-              m_shadow_cache.capY = capY;
+              m_shadow_cache.capX = usedCapX;
+              m_shadow_cache.capY = usedCapY;
               m_shadow_cache.dpi = dpi;
               m_shadow_cache.radius = radius;
               m_shadow_cache.shadowRadius = shadowRadiusPx;
@@ -866,6 +878,13 @@ void WeaselPanel::_HighlightText(CDCHandle& dc,
               m_shadow_cache.blurMarginX = blurMarginX;
               m_shadow_cache.blurMarginY = blurMarginY;
               m_shadow_cache.shadowColor = shadowColor;
+              templateReady = true;
+              if (renderProbe) {
+                auto builds = reinterpret_cast<ULONG_PTR>(
+                    GetPropW(m_hWnd, L"Weasel.ShadowTemplateBuilds"));
+                SetPropW(m_hWnd, L"Weasel.ShadowTemplateBuilds",
+                         reinterpret_cast<HANDLE>(builds + 1));
+              }
             } catch (const std::bad_alloc&) {
               std::vector<BYTE>().swap(m_shadow_cache.pixels);
               m_shadow_cache.tplW = m_shadow_cache.tplH = 0;
@@ -874,7 +893,7 @@ void WeaselPanel::_HighlightText(CDCHandle& dc,
           }
         }
       }
-      if (m_shadow_cache.pixels.size() == tplBytes) {
+      if (templateReady && m_shadow_cache.pixels.size() == tplBytes) {
         try {
           const size_t fullBytes = static_cast<size_t>(fullW) * fullH * 4;
           if (m_shadow_canvas_pixels.capacity() > 8ULL * 1024 * 1024 &&
@@ -882,49 +901,70 @@ void WeaselPanel::_HighlightText(CDCHandle& dc,
             std::vector<BYTE>().swap(m_shadow_canvas_pixels);
           }
           m_shadow_canvas_pixels.resize(fullBytes);
-          const size_t midCount = static_cast<size_t>(fullW - capX * 2);
-          const size_t capRowBytes = static_cast<size_t>(capX) * 4;
           const size_t fullRowBytes = static_cast<size_t>(fullW) * 4;
           const size_t tplRowBytes = static_cast<size_t>(tplW) * 4;
+          const size_t capRowBytes = static_cast<size_t>(usedCapX) * 4;
+          const size_t midCount =
+              sliceX ? static_cast<size_t>(fullW - usedCapX * 2) : 0;
           auto expandRow = [&](const BYTE* srcRow, BYTE* dstRow) {
+            if (!sliceX) {
+              std::memcpy(dstRow, srcRow, fullRowBytes);
+              return;
+            }
             std::memcpy(dstRow, srcRow, capRowBytes);
             uint32_t midPx = 0;
-            std::memcpy(&midPx, srcRow + static_cast<size_t>(capX + 1) * 4, 4);
+            std::memcpy(&midPx,
+                        srcRow + static_cast<size_t>(usedCapX + 1) * 4, 4);
             std::fill_n(reinterpret_cast<uint32_t*>(dstRow + capRowBytes),
                         midCount, midPx);
-            std::memcpy(dstRow + static_cast<size_t>(fullW - capX) * 4,
-                        srcRow + static_cast<size_t>(tplW - capX) * 4,
+            std::memcpy(dstRow + static_cast<size_t>(fullW - usedCapX) * 4,
+                        srcRow + static_cast<size_t>(tplW - usedCapX) * 4,
                         capRowBytes);
           };
-          for (int y = 0; y < capY; ++y) {
-            expandRow(m_shadow_cache.pixels.data() + y * tplRowBytes,
-                      m_shadow_canvas_pixels.data() + y * fullRowBytes);
-          }
-          BYTE* midFirstRow =
-              m_shadow_canvas_pixels.data() + capY * fullRowBytes;
-          expandRow(m_shadow_cache.pixels.data() + (capY + 1) * tplRowBytes,
-                    midFirstRow);
-          for (int y = capY + 1; y < fullH - capY; ++y) {
-            std::memcpy(m_shadow_canvas_pixels.data() + y * fullRowBytes,
-                        midFirstRow, fullRowBytes);
-          }
-          for (int y = 0; y < capY; ++y) {
+          if (sliceY) {
+            for (int y = 0; y < usedCapY; ++y) {
+              expandRow(m_shadow_cache.pixels.data() + y * tplRowBytes,
+                        m_shadow_canvas_pixels.data() + y * fullRowBytes);
+            }
+            BYTE* midFirstRow =
+                m_shadow_canvas_pixels.data() + usedCapY * fullRowBytes;
             expandRow(
-                m_shadow_cache.pixels.data() + (tplH - capY + y) * tplRowBytes,
-                m_shadow_canvas_pixels.data() + (fullH - capY + y) * fullRowBytes);
+                m_shadow_cache.pixels.data() + (usedCapY + 1) * tplRowBytes,
+                midFirstRow);
+            for (int y = usedCapY + 1; y < fullH - usedCapY; ++y) {
+              std::memcpy(m_shadow_canvas_pixels.data() + y * fullRowBytes,
+                          midFirstRow, fullRowBytes);
+            }
+            for (int y = 0; y < usedCapY; ++y) {
+              expandRow(m_shadow_cache.pixels.data() +
+                            (tplH - usedCapY + y) * tplRowBytes,
+                        m_shadow_canvas_pixels.data() +
+                            (fullH - usedCapY + y) * fullRowBytes);
+            }
+          } else {
+            for (int y = 0; y < fullH; ++y) {
+              expandRow(m_shadow_cache.pixels.data() + y * tplRowBytes,
+                        m_shadow_canvas_pixels.data() + y * fullRowBytes);
+            }
           }
           Gdiplus::Bitmap shadowView(fullW, fullH, static_cast<INT>(fullRowBytes),
                                      PixelFormat32bppPARGB,
                                      m_shadow_canvas_pixels.data());
           g_back.DrawImage(&shadowView, rc.left - blurMarginX,
                            rc.top - blurMarginY);
-          drew9Slice = true;
+          drewSlice = true;
+          if (renderProbe && cacheMatch) {
+            auto hits = reinterpret_cast<ULONG_PTR>(
+                GetPropW(m_hWnd, L"Weasel.ShadowSliceHits"));
+            SetPropW(m_hWnd, L"Weasel.ShadowSliceHits",
+                     reinterpret_cast<HANDLE>(hits + 1));
+          }
         } catch (const std::bad_alloc&) {
           std::vector<BYTE>().swap(m_shadow_canvas_pixels);
         }
       }
     }
-    if (!drew9Slice && fullW > 0 && fullH > 0) {
+    if (!drewSlice && fullW > 0 && fullH > 0) {
       std::unique_ptr<Gdiplus::Bitmap> pBitmapDropShadow(
           new Gdiplus::Bitmap(fullW, fullH, PixelFormat32bppPARGB));
       RenderDropShadowBitmap(*pBitmapDropShadow, (int)rc.Width(),
@@ -1589,7 +1629,7 @@ void WeaselPanel::DoPaint(CDCHandle dc) {
       m_skin_base_pixels.clear();
       if (!cacheBase || m_skin_base_pixels.capacity() > 8ULL * 1024 * 1024)
         std::vector<BYTE>().swap(m_skin_base_pixels);
-      {
+      if (_HasSkinImages(true)) {
         Gdiplus::Bitmap under(rcw.Width(), rcw.Height(), rcw.Width() * 4,
                               PixelFormat32bppPARGB, static_cast<BYTE*>(pixels));
         Gdiplus::Graphics graphics(&under);
@@ -1830,30 +1870,44 @@ void WeaselPanel::_LayerUpdate(const CRect& rc, CDCHandle dc) {
   POINT PointOriginal = {0, 0};
   SIZE sz = {m_skin_size.cx, m_skin_size.cy};
 
-  HDC skinDC = NULL;
-  HBITMAP skinBitmap = NULL;
-  HGDIOBJ oldBitmap = NULL;
-  if (!m_skin_rects.empty()) {
-    BITMAPINFO info = {};
-    info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-    info.bmiHeader.biWidth = sz.cx;
-    info.bmiHeader.biHeight = -sz.cy;
-    info.bmiHeader.biPlanes = 1;
-    info.bmiHeader.biBitCount = 32;
-    info.bmiHeader.biCompression = BI_RGB;
-    void* pixels = NULL;
-    skinBitmap =
-        CreateDIBSection(ScreenDC, &info, DIB_RGB_COLORS, &pixels, NULL, 0);
-    if (!skinBitmap) {
-      ReleaseDC(ScreenDC);
-      return;
+  const size_t layerBytes =
+      (sz.cx > 0 && sz.cy > 0) ? (static_cast<size_t>(sz.cx) * sz.cy * 4) : 0;
+  if (!m_skin_rects.empty() && layerBytes > 0) {
+    if (!m_layer_surface.dc || !m_layer_surface.bitmap ||
+        !m_layer_surface.pixels || m_layer_surface.size != CSize(sz.cx, sz.cy)) {
+      m_layer_surface.Reset();
+      BITMAPINFO info = {};
+      info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+      info.bmiHeader.biWidth = sz.cx;
+      info.bmiHeader.biHeight = -sz.cy;
+      info.bmiHeader.biPlanes = 1;
+      info.bmiHeader.biBitCount = 32;
+      info.bmiHeader.biCompression = BI_RGB;
+      void* pixels = NULL;
+      HBITMAP skinBitmap =
+          CreateDIBSection(ScreenDC, &info, DIB_RGB_COLORS, &pixels, NULL, 0);
+      if (!skinBitmap || !pixels) {
+        if (skinBitmap)
+          DeleteObject(skinBitmap);
+        ReleaseDC(ScreenDC);
+        return;
+      }
+      HDC skinDC = CreateCompatibleDC(ScreenDC);
+      if (!skinDC) {
+        DeleteObject(skinBitmap);
+        ReleaseDC(ScreenDC);
+        return;
+      }
+      m_layer_surface.dc = skinDC;
+      m_layer_surface.bitmap = skinBitmap;
+      m_layer_surface.oldBitmap = SelectObject(skinDC, skinBitmap);
+      m_layer_surface.pixels = pixels;
+      m_layer_surface.size = CSize(sz.cx, sz.cy);
     }
-    memset(pixels, 0, (size_t)sz.cx * sz.cy * 4);
-    skinDC = CreateCompatibleDC(ScreenDC);
-    oldBitmap = SelectObject(skinDC, skinBitmap);
-    {
+    memset(m_layer_surface.pixels, 0, layerBytes);
+    if (_HasSkinImages(true)) {
       Gdiplus::Bitmap under(sz.cx, sz.cy, sz.cx * 4, PixelFormat32bppPARGB,
-                            static_cast<BYTE*>(pixels));
+                            static_cast<BYTE*>(m_layer_surface.pixels));
       Gdiplus::Graphics graphics(&under);
       graphics.SetInterpolationMode(
           Gdiplus::InterpolationModeHighQualityBicubic);
@@ -1861,17 +1915,22 @@ void WeaselPanel::_LayerUpdate(const CRect& rc, CDCHandle dc) {
       graphics.Flush(Gdiplus::FlushIntentionSync);
     }
     // Copy the candidate pixels, including premultiplied alpha, unchanged.
-    BitBlt(skinDC, m_skin_origin.x, m_skin_origin.y, rc.Width(), rc.Height(),
-           dc, 0, 0, SRCCOPY);
+    BitBlt(m_layer_surface.dc, m_skin_origin.x, m_skin_origin.y, rc.Width(),
+           rc.Height(), dc, 0, 0, SRCCOPY);
     GdiFlush();
-    Gdiplus::Bitmap canvas(sz.cx, sz.cy, sz.cx * 4, PixelFormat32bppPARGB,
-                           static_cast<BYTE*>(pixels));
-    Gdiplus::Graphics graphics(&canvas);
-    graphics.SetInterpolationMode(Gdiplus::InterpolationModeHighQualityBicubic);
-    graphics.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHighQuality);
-    _DrawSkinImages(graphics, m_skin_origin, false);
-    graphics.Flush(Gdiplus::FlushIntentionSync);
-    dc = skinDC;
+    if (_HasSkinImages(false)) {
+      Gdiplus::Bitmap canvas(sz.cx, sz.cy, sz.cx * 4, PixelFormat32bppPARGB,
+                             static_cast<BYTE*>(m_layer_surface.pixels));
+      Gdiplus::Graphics graphics(&canvas);
+      graphics.SetInterpolationMode(
+          Gdiplus::InterpolationModeHighQualityBicubic);
+      graphics.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHighQuality);
+      _DrawSkinImages(graphics, m_skin_origin, false);
+      graphics.Flush(Gdiplus::FlushIntentionSync);
+    }
+    dc = m_layer_surface.dc;
+  } else {
+    m_layer_surface.Reset();
   }
 
   BLENDFUNCTION bf = {AC_SRC_OVER, 0, 0XFF, AC_SRC_ALPHA};
@@ -1894,10 +1953,8 @@ void WeaselPanel::_LayerUpdate(const CRect& rc, CDCHandle dc) {
       }
     }
   } else _TraceSkinState("layer_update_failed");
-  if (skinDC) {
-    SelectObject(skinDC, oldBitmap);
-    DeleteDC(skinDC);
-    DeleteObject(skinBitmap);
+  if (layerBytes > 8ULL * 1024 * 1024) {
+    m_layer_surface.Reset();
   }
   ReleaseDC(ScreenDC);
 }
@@ -1930,8 +1987,11 @@ LRESULT WeaselPanel::OnDestroy(UINT uMsg,
   if (ptimer == UINT_PTR(this))
     ptimer = 0;
   m_hoverIndex = -1;
+  m_painted_in_last_refresh = false;
+  m_layer_surface.Reset();
   bool keepImmutableSkin =
-      !m_skin_config.empty() && m_skin_bitmaps.size() == m_skin_config.size();
+      m_skin_config.empty() ||
+      (m_skin_bitmaps.size() == m_skin_config.size());
   for (const auto& image : m_skin_config) {
     if (!IsImmutableDigestAssetPath(image.path)) {
       keepImmutableSkin = false;

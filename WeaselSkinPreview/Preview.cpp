@@ -312,9 +312,12 @@ static bool RedrawTests(HWND owner) {
   ui.style().back_color ^= 0x00010101; ui.Refresh(); PumpPreview();
   bool invalidatedBase = cacheGeneration() > beforeCache;
   // Progressive width-growth burst: unchanged active skin paths must not poll
-  // disk last_write_time on every keystroke, and final blurred shadow/frame
-  // pixels must remain bit-for-bit identical to an uncached fresh draw.
+  // disk last_write_time on every keystroke, horizontal 3-slice shadow cache
+  // must actually hit on single-row candidate windows, and final blurred
+  // shadow/frame pixels must remain bit-for-bit identical to an uncached draw.
   auto savedFirst = ui.ctx().cinfo.candies[0].str;
+  SetPropW(panel, L"Weasel.ShadowSliceHits", reinterpret_cast<HANDLE>(0));
+  SetPropW(panel, L"Weasel.ShadowTemplateBuilds", reinterpret_cast<HANDLE>(0));
   weasel::performance::Options burstOpts;
   burstOpts.scenarioId = "native.redraw.growing";
   burstOpts.durationSeconds = 10;
@@ -323,8 +326,10 @@ static bool RedrawTests(HWND owner) {
   std::string burstErr;
   bool growingZeroStat = false;
   bool growingIdentical = false;
+  ULONG_PTR shadowSliceHits = 0;
+  ULONG_PTR shadowTemplateBuilds = 0;
   if (weasel::performance::GetProcessProbe().Start(burstOpts, burstErr)) {
-    for (size_t n = 2; n <= 9; ++n) {
+    for (size_t n = 5; n <= 12; ++n) {
       ui.ctx().cinfo.candies[0].str.assign(n, L'岸');
       ui.Refresh(); PumpPreview();
     }
@@ -335,6 +340,9 @@ static bool RedrawTests(HWND owner) {
           burstReport.counters[static_cast<size_t>(weasel::performance::Counter::FileMetadata)] <= maxPolled;
     }
   }
+  shadowSliceHits = reinterpret_cast<ULONG_PTR>(GetPropW(panel, L"Weasel.ShadowSliceHits"));
+  shadowTemplateBuilds = reinterpret_cast<ULONG_PTR>(GetPropW(panel, L"Weasel.ShadowTemplateBuilds"));
+  const bool shadowSliceActive = (shadowSliceHits >= 6);
   HANDLE grownCachedHash = GetPropW(panel, L"Weasel.RenderHash");
   SetPropW(panel, L"Weasel.DisableStaticSkinCache", reinterpret_cast<HANDLE>(1));
   ui.Hide(); ui.Show(); PumpPreview();
@@ -342,13 +350,17 @@ static bool RedrawTests(HWND owner) {
   RemovePropW(panel, L"Weasel.DisableStaticSkinCache");
   ui.ctx().cinfo.candies[0].str = savedFirst;
   ui.Refresh(); PumpPreview();
-  passed = passed && reusedBase && identicalBase && dynamicHighlight && invalidatedBase && growingZeroStat && growingIdentical;
+  passed = passed && reusedBase && identicalBase && dynamicHighlight && invalidatedBase && growingZeroStat && shadowSliceActive && growingIdentical;
   report << "\nstatic base reused=" << reusedBase << " pixels identical=" << identicalBase
          << " dynamic highlight=" << dynamicHighlight << " style invalidates=" << invalidatedBase
-         << " growing zero stat=" << growingZeroStat << " growing identical=" << growingIdentical;
+         << " growing zero stat=" << growingZeroStat
+         << " shadow slice hits=" << shadowSliceHits << " builds=" << shadowTemplateBuilds
+         << " growing identical=" << growingIdentical;
   RemovePropW(panel, L"Weasel.RenderProbe"); RemovePropW(panel, L"Weasel.RenderGeneration");
   RemovePropW(panel, L"Weasel.RenderHash");
   RemovePropW(panel, L"Weasel.StaticCacheGeneration");
+  RemovePropW(panel, L"Weasel.ShadowSliceHits");
+  RemovePropW(panel, L"Weasel.ShadowTemplateBuilds");
   return passed;
 }
 static bool PreferenceTests() {

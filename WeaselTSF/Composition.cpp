@@ -62,6 +62,9 @@ BOOL WeaselTSF::_StartCompositionSync(TfEditCookie ec,
            ec, pRangeComposition, this, &pComposition) == S_OK) &&
       (pComposition != NULL)) {
     _SetComposition(pComposition);
+    _hasLastInlinePreedit = false;
+    _lastInlinePreedit.clear();
+    _lastInlineCursor = -1;
 
     TF_SELECTION tfSelection = {};
     pRangeComposition->Collapse(ec, TF_ANCHOR_END);
@@ -153,6 +156,9 @@ void WeaselTSF::_EndCompositionSync(TfEditCookie ec,
 
   if (_IsCurrentComposition(pComposition))
     _FinalizeComposition();
+  _hasLastInlinePreedit = false;
+  _lastInlinePreedit.clear();
+  _lastInlineCursor = -1;
   pComposition->EndComposition(ec);
 }
 
@@ -315,7 +321,11 @@ void WeaselTSF::_SetCompositionPosition(const RECT& rc) {
       _fCUASWorkaroundEnabled = TRUE;
     }
   }
-  m_client.UpdateInputPosition(rc);
+  if (!_hasLastSentInputPos || !EqualRect(&_lastSentInputPos, &rc)) {
+    m_client.UpdateInputPosition(rc);
+    _lastSentInputPos = rc;
+    _hasLastSentInputPos = true;
+  }
   _cand->UpdateInputPosition(rc);
   _FlushPendingUI();
 }
@@ -397,13 +407,6 @@ BOOL WeaselTSF::_ShowInlinePreeditSync(
   if (!pContext || !context || !_pComposition)
     return FALSE;
   const std::wstring& preedit = context->preedit.str;
-  com_ptr<ITfRange> pRangeComposition;
-  if (_pComposition->GetRange(&pRangeComposition) != S_OK || !pRangeComposition)
-    return FALSE;
-  if (pRangeComposition->SetText(ec, 0, preedit.c_str(),
-                                 static_cast<LONG>(preedit.length())) != S_OK)
-    return FALSE;
-
   int sel_cursor = -1;
   for (size_t i = 0; i < context->preedit.attributes.size(); i++) {
     if (context->preedit.attributes.at(i).type == weasel::HIGHLIGHTED) {
@@ -411,6 +414,16 @@ BOOL WeaselTSF::_ShowInlinePreeditSync(
       break;
     }
   }
+  if (_hasLastInlinePreedit && _lastInlinePreedit == preedit &&
+      _lastInlineCursor == sel_cursor) {
+    return TRUE;
+  }
+  com_ptr<ITfRange> pRangeComposition;
+  if (_pComposition->GetRange(&pRangeComposition) != S_OK || !pRangeComposition)
+    return FALSE;
+  if (pRangeComposition->SetText(ec, 0, preedit.c_str(),
+                                 static_cast<LONG>(preedit.length())) != S_OK)
+    return FALSE;
 
   _SetCompositionDisplayAttributes(ec, pContext, pRangeComposition);
 
@@ -426,6 +439,9 @@ BOOL WeaselTSF::_ShowInlinePreeditSync(
   tfSelection.style.ase = TF_AE_NONE;
   tfSelection.style.fInterimChar = FALSE;
   pContext->SetSelection(ec, 1, &tfSelection);
+  _lastInlinePreedit = preedit;
+  _lastInlineCursor = sel_cursor;
+  _hasLastInlinePreedit = true;
   return TRUE;
 }
 
@@ -519,6 +535,9 @@ BOOL WeaselTSF::_InsertTextSync(TfEditCookie ec,
   tfSelection.style.ase = TF_AE_NONE;
   tfSelection.style.fInterimChar = FALSE;
   pContext->SetSelection(ec, 1, &tfSelection);
+  _hasLastInlinePreedit = false;
+  _lastInlinePreedit.clear();
+  _lastInlineCursor = -1;
   return TRUE;
 }
 
@@ -589,6 +608,9 @@ void WeaselTSF::_AbortComposition(bool clear) {
 
 void WeaselTSF::_FinalizeComposition() {
   _pComposition = nullptr;
+  _hasLastInlinePreedit = false;
+  _lastInlinePreedit.clear();
+  _lastInlineCursor = -1;
 }
 
 void WeaselTSF::_SetComposition(com_ptr<ITfComposition> pComposition) {

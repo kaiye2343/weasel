@@ -10,13 +10,66 @@
 #include <RimeWithWeasel.h>
 #include <WeaselUtility.h>
 #include <winsparkle.h>
+#include <algorithm>
 #include <functional>
 #include <ShellScalingApi.h>
 #include <WinUser.h>
+#include <tlhelp32.h>
 #include <memory>
 #include <atlstr.h>
 #pragma comment(lib, "Shcore.lib")
 CAppModule _Module;
+
+static bool WaitForCurrentSessionServerExit(DWORD timeout_ms) {
+  DWORD current_session = 0;
+  const bool has_session =
+      ProcessIdToSessionId(GetCurrentProcessId(), &current_session) != FALSE;
+  const ULONGLONG deadline = GetTickCount64() + timeout_ms;
+  while (true) {
+    bool found = false;
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snap != INVALID_HANDLE_VALUE) {
+      PROCESSENTRY32W pe = {sizeof(pe)};
+      if (Process32FirstW(snap, &pe)) {
+        do {
+          if (pe.th32ProcessID != GetCurrentProcessId() &&
+              _wcsicmp(pe.szExeFile, L"WeaselServer.exe") == 0) {
+            DWORD pid_session = 0;
+            if (!has_session ||
+                (ProcessIdToSessionId(pe.th32ProcessID, &pid_session) &&
+                 pid_session == current_session)) {
+              found = true;
+              HANDLE proc = OpenProcess(SYNCHRONIZE, FALSE, pe.th32ProcessID);
+              if (proc) {
+                const ULONGLONG now = GetTickCount64();
+                const DWORD wait_slice =
+                    now < deadline
+                        ? static_cast<DWORD>((std::min)(
+                              static_cast<ULONGLONG>(100), deadline - now))
+                        : 0;
+                WaitForSingleObject(proc, wait_slice);
+                CloseHandle(proc);
+              }
+            }
+          }
+        } while (Process32NextW(snap, &pe));
+      }
+      CloseHandle(snap);
+    }
+    if (!found)
+      return true;
+    if (GetTickCount64() >= deadline)
+      return false;
+    {
+      weasel::Client probe;
+      if (probe.Connect()) {
+        probe.ShutdownServer();
+        probe.Disconnect();
+      }
+    }
+    Sleep(50);
+  }
+}
 
 int WINAPI _tWinMain(HINSTANCE hInstance,
                      HINSTANCE /*hPrevInstance*/,
@@ -131,15 +184,10 @@ int WINAPI _tWinMain(HINSTANCE hInstance,
     if (client.Connect())  // try to connect to running server
     {
       client.ShutdownServer();
+      client.Disconnect();
       if (quit)
         return finishEarly(0);
-      int retry = 0;
-      while (client.Connect() && retry < 10) {
-        client.ShutdownServer();
-        retry++;
-        Sleep(50);
-      }
-      if (retry >= 10)
+      if (!WaitForCurrentSessionServerExit(10000))
         return finishEarly(0);
     } else if (quit)
       return finishEarly(0);
@@ -154,7 +202,9 @@ int WINAPI _tWinMain(HINSTANCE hInstance,
   int nRet = 0;
   try {
     WeaselServerApp app;
-    RegisterApplicationRestart(NULL, 0);
+    // HKLM\...\Run already launches WeaselServer at logon; avoid a duplicate
+    // reboot-restart race while keeping automatic crash recovery.
+    RegisterApplicationRestart(NULL, RESTART_NO_REBOOT);
     nRet = app.Run();
   } catch (...) {
     // bad luck...

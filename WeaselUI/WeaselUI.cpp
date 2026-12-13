@@ -8,7 +8,7 @@ class weasel::UIImpl {
  public:
   WeaselPanel panel;
 
-  UIImpl(weasel::UI& ui) : panel(ui), shown(false) {}
+  UIImpl(weasel::UI& ui) : panel(ui), shown(false), painted_while_hidden(false) {}
   ~UIImpl() {
     if (panel.IsWindow()) {
       KillTimer(panel.m_hWnd, AUTOHIDE_TIMER);
@@ -27,6 +27,8 @@ class weasel::UIImpl {
         timer = 0;
     }
     panel.Refresh();
+    if (!shown && panel.PaintedInLastRefresh())
+      painted_while_hidden = true;
   }
   void Show();
   void Hide();
@@ -40,6 +42,7 @@ class weasel::UIImpl {
   static const int AUTOHIDE_TIMER = 20121220;
   static UINT_PTR timer;
   bool shown;
+  bool painted_while_hidden;
 };
 
 UINT_PTR UIImpl::timer = 0;
@@ -48,10 +51,15 @@ void UIImpl::Show() {
   if (!panel.IsWindow())
     return;
   bool needsPaint = !shown || !panel.IsWindowVisible();
+  const bool wasRepositioned = panel.GetIsReposition();
   if (!shown) panel.ReloadPlacement();
+  const bool repositionFlipped = (panel.GetIsReposition() != wasRepositioned);
+  const bool skipDuplicatePaint =
+      !shown && painted_while_hidden && !repositionFlipped;
   panel.ShowWindow(SW_SHOWNA);
   shown = true;
-  if (needsPaint) panel.RedrawWindow();
+  painted_while_hidden = false;
+  if (needsPaint && !skipDuplicatePaint) panel.RedrawWindow();
   if (timer) {
     KillTimer(panel.m_hWnd, AUTOHIDE_TIMER);
     timer = 0;
@@ -63,6 +71,7 @@ void UIImpl::Hide() {
     return;
   panel.ShowWindow(SW_HIDE);
   shown = false;
+  painted_while_hidden = false;
   if (timer) {
     KillTimer(panel.m_hWnd, AUTOHIDE_TIMER);
     timer = 0;
@@ -99,6 +108,7 @@ VOID CALLBACK UIImpl::OnTimer(_In_ HWND hwnd,
 bool UI::Create(HWND parent) {
   if (pimpl_) {
     pimpl_->shown = false;
+    pimpl_->painted_while_hidden = false;
     pimpl_->panel.SetPlacementPath(placement_preferences_path_);
     pimpl_->panel.Create(
         parent, 0, 0, WS_POPUP,

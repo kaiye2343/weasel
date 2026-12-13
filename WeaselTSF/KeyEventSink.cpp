@@ -59,9 +59,10 @@ void WeaselTSF::_ProcessKeyEvent(WPARAM wParam, LPARAM lParam, BOOL* pfEaten) {
 }
 
 STDMETHODIMP WeaselTSF::OnSetFocus(BOOL fForeground) {
-  if (fForeground)
+  if (fForeground) {
+    _hasLastSentInputPos = false;
     m_client.FocusIn();
-  else {
+  } else {
     m_client.FocusOut();
     _AbortComposition();
   }

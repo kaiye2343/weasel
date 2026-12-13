@@ -253,10 +253,15 @@ class WeaselTSF : public ITfTextInputProcessorEx,
   BOOL _isToOpenClose = false;
   ULONGLONG _toggleImeNextCheckTick = 0;
   ULONGLONG _lastFocusSyncTick = 0;
+  ULONGLONG _lastServerLaunchTick = 0;
   std::shared_ptr<weasel::Context> _pendingUIContext;
   weasel::Status _pendingUIStatus;
   bool _hasPendingUI = false;
-  unsigned int _reconnectRetry = 0;
+  std::wstring _lastInlinePreedit;
+  int _lastInlineCursor = -1;
+  bool _hasLastInlinePreedit = false;
+  RECT _lastSentInputPos{};
+  bool _hasLastSentInputPos = false;
   weasel::KeyEvent _prevKeyEvent{};
   BOOL _prevfEaten = FALSE;
   int _keyCountToSimulate = 0;

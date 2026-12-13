@@ -424,6 +424,37 @@ inline DebugStream::DebugStream(const char* file, int line)
     *this << "[" << current_time() << " " << file << ":" << line << "] ";
 }
 
+inline bool QueryWeaselRootDir(std::wstring& dir) {
+  const auto queryView = [&](REGSAM viewFlag) -> bool {
+    HKEY hKey = NULL;
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"Software\\Rime\\Weasel", 0,
+                      KEY_READ | viewFlag, &hKey) != ERROR_SUCCESS) {
+      return false;
+    }
+    constexpr DWORD kMaxRootLen = MAX_PATH;
+    WCHAR szValue[kMaxRootLen] = {0};
+    DWORD dwType = 0;
+    DWORD dwBufLen = sizeof(szValue);
+    const LSTATUS st = RegQueryValueExW(hKey, L"WeaselRoot", NULL, &dwType,
+                                        reinterpret_cast<LPBYTE>(szValue),
+                                        &dwBufLen);
+    RegCloseKey(hKey);
+    if (st == ERROR_SUCCESS &&
+        (dwType == REG_SZ || dwType == REG_EXPAND_SZ) &&
+        szValue[0] != L'\0') {
+      szValue[kMaxRootLen - 1] = L'\0';
+      dir.assign(szValue);
+      return true;
+    }
+    return false;
+  };
+  // WeaselSetup is a 32-bit process that writes under the 32-bit HKLM view
+  // (WOW6432Node on 64-bit Windows); probe both 32-bit and 64-bit views so
+  // native 64-bit TSF hosts and 32-bit hosts always resolve WeaselRoot.
+  return queryView(KEY_WOW64_32KEY) || queryView(KEY_WOW64_64KEY) ||
+         queryView(0);
+}
+
 using wstring = std::wstring;
 using string = std::string;
 template <typename T>

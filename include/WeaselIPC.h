@@ -171,6 +171,8 @@ class Server {
 
   // 初始化服务
   int Start();
+  // 停止监听并释放 IPC 管道与窗口（可在处理器 Finalize 之前提前调用）
+  void Finalize();
   // 结束服务
   int Stop();
   // 消息循环
@@ -192,6 +194,11 @@ inline std::wstring GetPipeName() {
   std::wstring pipe_name;
   pipe_name += L"\\\\.\\pipe\\";
   pipe_name += getUsername();
+  DWORD session_id = 0;
+  if (::ProcessIdToSessionId(::GetCurrentProcessId(), &session_id)) {
+    pipe_name += L"\\";
+    pipe_name += std::to_wstring(session_id);
+  }
   pipe_name += L"\\";
   pipe_name += WEASEL_IPC_PIPE_NAME;
   return pipe_name;
