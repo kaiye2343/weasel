@@ -92,10 +92,17 @@ int main() {
       sddl.find(L"(A;;FA;;;BA)") == std::wstring::npos) {
     return Fail("Pipe DACL must grant full access to SYSTEM and Administrators");
   }
-  if (sddl.find(L"(A;;FRFW;;;AC)") == std::wstring::npos) {
+  // ConvertSecurityDescriptorToStringSecurityDescriptorW serializes
+  // FILE_GENERIC_READ | FILE_GENERIC_WRITE (FRFW) as 0x12019f (no WRITE_DAC,
+  // WRITE_OWNER, or DELETE).
+  if (sddl.find(L"(A;;0x12019f;;;AC)") == std::wstring::npos &&
+      sddl.find(L"(A;;FRFW;;;AC)") == std::wstring::npos) {
+    std::wcerr << L"unexpected SDDL: " << sddl << std::endl;
     return Fail("Pipe DACL must grant read/write access to AppContainers");
   }
-  if (sddl.find(L"(A;;FRFW;;;S-1-15-2-2)") == std::wstring::npos) {
+  if (sddl.find(L"(A;;0x12019f;;;S-1-15-2-2)") == std::wstring::npos &&
+      sddl.find(L"(A;;FRFW;;;S-1-15-2-2)") == std::wstring::npos) {
+    std::wcerr << L"unexpected SDDL: " << sddl << std::endl;
     return Fail("Pipe DACL must grant read/write access to Restricted AppContainers (LPAC)");
   }
   const std::wstring user_sid = GetCurrentUserSidString();
