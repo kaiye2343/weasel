@@ -50,6 +50,9 @@ class WeaselPanel {
   void RedrawWindow() { ++redraws; }
   void DestroyWindow() { ++destroys; }
   void _CaptureRect(CRect) { ++captures; }
+  bool _EffectiveInlinePreedit() const {
+    return m_style.inline_preedit && m_status.schema_id != L".default";
+  }
   int DPI_SCALE(int n) { return static_cast<int>(n * scale); }
   HWND m_hWnd = nullptr;
   float scale = 1.0f;
